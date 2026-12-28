@@ -1,12 +1,12 @@
-package com.youtube
+package com.aniyan
 
 import android.content.Context
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 
 @CloudstreamPlugin
-class YoutubePlugin : Plugin() {
+class AniyanPlugin : Plugin() {
     override fun load(context: Context) {
-        registerMainAPI(YoutubeProvider())
+        registerMainAPI(AniyanProvider())
     }
 }

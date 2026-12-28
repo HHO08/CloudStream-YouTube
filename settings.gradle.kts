@@ -16,6 +16,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CloudStream-YouTube"
+rootProject.name = "CloudStream-Aniyan"
 
-include(":YouTube")
+include(":Aniyan")
