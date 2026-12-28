@@ -272,23 +272,11 @@ class YoutubeProvider : MainAPI() {
         val fallbackVideoOnly = mutableListOf<Triple<Int, String, String>>()
         var fallbackAudioUrl: String? = null
         var fallbackAudioBitrate = -1
+        val diag = mutableListOf<String>()
 
         // Query clients until we get REAL audio+video (DASH / HLS / muxed MP4).
         // Do NOT stop at silent adaptiveFormats!
         val clients = listOf(
-            Triple(
-                mapOf(
-                    "clientName" to "ANDROID_VR",
-                    "clientVersion" to "1.62.27",
-                    "deviceMake" to "Oculus",
-                    "deviceModel" to "Quest 3",
-                    "androidSdkVersion" to 32,
-                    "hl" to "en",
-                    "gl" to "US"
-                ),
-                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                "VR"
-            ),
             Triple(
                 mapOf(
                     "clientName" to "IOS",
@@ -314,6 +302,19 @@ class YoutubeProvider : MainAPI() {
             ),
             Triple(
                 mapOf(
+                    "clientName" to "ANDROID_VR",
+                    "clientVersion" to "1.62.27",
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "androidSdkVersion" to 32,
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                "VR"
+            ),
+            Triple(
+                mapOf(
                     "clientName" to "MWEB",
                     "clientVersion" to "2.20250101.00.00",
                     "hl" to "en",
@@ -333,7 +334,12 @@ class YoutubeProvider : MainAPI() {
         for ((clientCtx, ua, label) in clients) {
             if (foundWithAudio) break
             try {
-                val player = fetchPlayerJson(videoId, clientCtx, ua) ?: continue
+                val player = fetchPlayerJson(videoId, clientCtx, ua)
+                if (player == null) {
+                    diag.add("$label:null")
+                    continue
+                }
+                val status = player.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
 
                 // Subtitles (load once)
                 if (!subtitlesLoaded) {
@@ -352,7 +358,17 @@ class YoutubeProvider : MainAPI() {
                     }
                 }
 
-                val streaming = player.optJSONObject("streamingData") ?: continue
+                val streaming = player.optJSONObject("streamingData")
+                if (streaming == null) {
+                    diag.add("$label:$status")
+                    continue
+                }
+
+                val dashLen = if (streaming.optString("dashManifestUrl").isNotBlank()) 1 else 0
+                val hlsLen = if (streaming.optString("hlsManifestUrl").isNotBlank()) 1 else 0
+                val fmtLen = streaming.optJSONArray("formats")?.length() ?: 0
+                val adpLen = streaming.optJSONArray("adaptiveFormats")?.length() ?: 0
+                diag.add("$label(d=$dashLen,h=$hlsLen,f=$fmtLen,a=$adpLen)")
 
                 // 1) DASH manifest (video + audio synchronized)
                 val dashUrl = streaming.optString("dashManifestUrl").takeIf { it.isNotBlank() }
@@ -454,14 +470,15 @@ class YoutubeProvider : MainAPI() {
             }
         }
 
-        // Absolute last resort: emit adaptive video-only links (with audio track attached for CloudStream)
+        // Absolute last resort: emit adaptive video-only links + audio-only link with diagnostics
         if (!foundWithAudio && fallbackVideoOnly.isNotEmpty()) {
+            val diagTag = diag.joinToString(",")
             fallbackVideoOnly.sortByDescending { it.first }
             for ((height, qLabel, directUrl) in fallbackVideoOnly) {
                 if (!seenUrls.add(directUrl)) continue
                 val link = newExtractorLink(
                     source = name,
-                    name = "$name $qLabel [Video Only]",
+                    name = "$name $qLabel [Video Only] $diagTag",
                     url = directUrl,
                     type = ExtractorLinkType.VIDEO
                 ) {
@@ -473,6 +490,19 @@ class YoutubeProvider : MainAPI() {
                 }
                 callback(link)
                 foundWithAudio = true
+            }
+            if (fallbackAudioUrl != null && seenUrls.add(fallbackAudioUrl!!)) {
+                callback(
+                    newExtractorLink(
+                        source = name,
+                        name = "$name [Audio Only] ${fallbackAudioBitrate / 1000}kbps",
+                        url = fallbackAudioUrl!!,
+                        type = ExtractorLinkType.VIDEO
+                    ) {
+                        this.headers = playHeaders
+                        this.quality = Qualities.Unknown.value
+                    }
+                )
             }
         }
 
