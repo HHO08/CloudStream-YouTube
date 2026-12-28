@@ -6,22 +6,13 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import org.schabi.newpipe.extractor.InfoItem
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.channel.ChannelInfo
-import org.schabi.newpipe.extractor.channel.ChannelInfoItem
-import org.schabi.newpipe.extractor.playlist.PlaylistInfo
-import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
-import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import org.schabi.newpipe.extractor.stream.StreamType
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * YouTube provider for CloudStream.
- * Powered by NewPipeExtractor - no API key, no login, no cookies required.
- * Supports: Trending / Music / Gaming / Movies / Podcasts / Live home rows,
- * search, channels, playlists, videos, subtitles and adaptive DASH playback.
+ * Pure YouTube InnerTube API provider for CloudStream and Dartotsu.
+ * Zero external dependencies (uses only CloudStream's built-in NiceHttp + org.json).
+ * No API key, no login, no cookies required.
  */
 class YoutubeProvider : MainAPI() {
     override var mainUrl = "https://www.youtube.com"
@@ -32,61 +23,52 @@ class YoutubeProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Others, TvType.Live, TvType.TvSeries, TvType.Movie)
 
     override val mainPage = mainPageOf(
-        "kiosk:Trending" to "🔥 Trending",
-        "kiosk:trending_music" to "🎵 Music",
-        "kiosk:trending_gaming" to "🎮 Gaming",
-        "kiosk:trending_movies_and_shows" to "🎬 Movies & Shows",
-        "kiosk:trending_podcasts_episodes" to "🎙️ Podcasts",
-        "kiosk:live" to "📡 Live Streams"
+        "trending now" to "🔥 Popular",
+        "latest trending videos today" to "🆕 Latest",
+        "top music hits" to "🎵 Music",
+        "gaming highlights" to "🎮 Gaming",
+        "movie trailers 4k" to "🎬 Movies & Shows",
+        "live stream" to "📡 Live Streams"
     )
 
-    private val service get() = ServiceList.YouTube
+    companion object {
+        private const val WEB_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val SEARCH_URL =
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+        private const val PLAYER_URL =
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+        private const val NEXT_URL =
+            "https://www.youtube.com/youtubei/v1/next?prettyPrint=false"
 
-    private fun ensureInit() {
-        try {
-            NewPipe.getDownloader()
-        } catch (_: Throwable) {
-            try {
-                NewPipe.init(YoutubeDownloader())
-            } catch (_: Throwable) {
-            }
-        }
+        private val VIDEO_ID_PATTERNS = listOf(
+            Regex("""[?&]v=([\w-]{11})"""),
+            Regex("""youtu\.be/([\w-]{11})"""),
+            Regex("""/shorts/([\w-]{11})"""),
+            Regex("""/embed/([\w-]{11})"""),
+            Regex("""/live/([\w-]{11})"""),
+            Regex("""/v/([\w-]{11})""")
+        )
     }
 
     // ------------------------------------------------------------------ Home
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        ensureInit()
-        return try {
-            val kioskId = request.data.removePrefix("kiosk:").ifBlank { "Trending" }
-            val extractor = service.kioskList.getExtractorById(kioskId, null, null)
-            extractor.fetchPage()
-            val items = extractor.initialPage.items.mapNotNull { toSearchResponse(it) }
-            newHomePageResponse(request.name, items, hasNext = false)
+        val items = try {
+            searchInnerTube(request.data)
         } catch (_: Throwable) {
-            newHomePageResponse(request.name, emptyList(), hasNext = false)
+            emptyList()
         }
+        return newHomePageResponse(request.name, items, hasNext = false)
     }
 
     // ---------------------------------------------------------------- Search
 
     override suspend fun search(query: String): List<SearchResponse> {
-        ensureInit()
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
         return try {
-            val extractor = service.getSearchExtractor(query.trim())
-            extractor.fetchPage()
-            var page = extractor.initialPage
-            val items = mutableListOf<InfoItem>()
-            items.addAll(page.items)
-            // One extra page for more results, still fast
-            if (page.hasNextPage()) {
-                try {
-                    page = extractor.getPage(page.nextPage)
-                    items.addAll(page.items)
-                } catch (_: Throwable) {
-                }
-            }
-            items.mapNotNull { toSearchResponse(it) }.distinctBy { it.url }
+            searchInnerTube(q)
         } catch (_: Throwable) {
             emptyList()
         }
@@ -94,66 +76,163 @@ class YoutubeProvider : MainAPI() {
 
     override suspend fun quickSearch(query: String): List<SearchResponse>? {
         return try {
-            search(query).take(5)
+            search(query).take(6)
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private suspend fun searchInnerTube(query: String): List<SearchResponse> {
+        val body = mapOf(
+            "context" to mapOf(
+                "client" to mapOf(
+                    "clientName" to "WEB",
+                    "clientVersion" to "2.20250101.00.00",
+                    "hl" to "en",
+                    "gl" to "US"
+                )
+            ),
+            "query" to query
+        )
+        val headers = mapOf(
+            "User-Agent" to WEB_UA,
+            "Content-Type" to "application/json",
+            "Accept-Language" to "en-US,en;q=0.9"
+        )
+        val responseText = app.post(SEARCH_URL, headers = headers, json = body).text
+        val root = JSONObject(responseText)
+        val results = mutableListOf<SearchResponse>()
+        val seen = HashSet<String>()
+
+        val sections = root.optJSONObject("contents")
+            ?.optJSONObject("twoColumnSearchResultsRenderer")
+            ?.optJSONObject("primaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        for (i in 0 until sections.length()) {
+            val section = sections.optJSONObject(i) ?: continue
+            val itemContents = section.optJSONObject("itemSectionRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (j in 0 until itemContents.length()) {
+                val item = itemContents.optJSONObject(j) ?: continue
+                val vr = item.optJSONObject("videoRenderer") ?: continue
+                val videoId = vr.optString("videoId").takeIf { it.length == 11 } ?: continue
+                if (!seen.add(videoId)) continue
+
+                val title = readText(vr.optJSONObject("title")) ?: continue
+                val thumb = bestThumbnail(vr.optJSONObject("thumbnail"))
+                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+                val isLive = isLiveRenderer(vr)
+
+                results.add(
+                    newMovieSearchResponse(
+                        title,
+                        watchUrl,
+                        if (isLive) TvType.Live else TvType.Others
+                    ) {
+                        this.posterUrl = thumb
+                    }
+                )
+            }
+        }
+        return results
     }
 
     // ------------------------------------------------------------------ Load
 
     override suspend fun load(url: String): LoadResponse {
-        ensureInit()
-        val clean = url.trim()
-        return try {
-            when {
-                isChannelUrl(clean) -> loadChannel(clean)
-                isPlaylistUrl(clean) -> loadPlaylist(clean)
-                else -> loadVideo(clean)
-            }
-        } catch (e: ErrorLoadingException) {
-            throw e
-        } catch (_: Throwable) {
-            // Fallbacks: try the other loaders before giving up
-            try {
-                loadVideo(clean)
-            } catch (_: Throwable) {
-                throw ErrorLoadingException("Could not load this YouTube link")
-            }
-        }
-    }
+        val videoId = extractVideoId(url)
+            ?: throw ErrorLoadingException("Invalid YouTube URL")
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
 
-    private suspend fun loadVideo(url: String): LoadResponse {
-        val watchUrl = toWatchUrl(url)
-        val info = StreamInfo.getInfo(service, watchUrl)
-        val isLive = info.streamType == StreamType.LIVE_STREAM ||
-                info.streamType == StreamType.AUDIO_LIVE_STREAM
-        val title = info.name?.takeIf { it.isNotBlank() } ?: "YouTube Video"
-        val poster = info.thumbnails.lastOrNull()?.url
-        val plot = info.description?.content?.toString()?.takeIf { it.isNotBlank() }
-        val durationMin = if (!isLive && info.duration > 0) {
-            (info.duration / 60).toInt().coerceAtLeast(1)
-        } else null
-        val year = try {
-            info.uploadDate?.offsetDateTime()?.year
-        } catch (_: Throwable) {
-            null
-        }
-        val recommendations = try {
-            info.relatedItems?.mapNotNull { toSearchResponse(it) } ?: emptyList()
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        val uploader = info.uploaderName?.takeIf { it.isNotBlank() }
-        val uploaderAvatar = try {
-            info.uploaderAvatars.lastOrNull()?.url
-        } catch (_: Throwable) {
-            null
-        }
+        var title = "YouTube Video"
+        var plot: String? = null
+        var poster = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
+        var durationMin: Int? = null
+        var uploader: String? = null
+        var isLive = false
         val tags = mutableListOf<String>()
+        val recommendations = mutableListOf<SearchResponse>()
+
         try {
-            info.category?.takeIf { it.isNotBlank() }?.let { tags.add(it) }
-            info.tags?.take(6)?.let { tags.addAll(it) }
+            val player = fetchPlayerJson(
+                videoId,
+                mapOf(
+                    "clientName" to "WEB",
+                    "clientVersion" to "2.20250101.00.00",
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                WEB_UA
+            )
+            val details = player?.optJSONObject("videoDetails")
+            if (details != null) {
+                title = details.optString("title").takeIf { it.isNotBlank() } ?: title
+                plot = details.optString("shortDescription").takeIf { it.isNotBlank() }
+                uploader = details.optString("author").takeIf { it.isNotBlank() }
+                isLive = details.optBoolean("isLive", false) ||
+                        details.optBoolean("isLiveContent", false)
+                val lenSec = details.optString("lengthSeconds").toLongOrNull() ?: 0L
+                if (!isLive && lenSec > 0) {
+                    durationMin = (lenSec / 60L).toInt().coerceAtLeast(1)
+                }
+                bestThumbnail(details.optJSONObject("thumbnail"))?.let { poster = it }
+                val kw = details.optJSONArray("keywords")
+                if (kw != null) {
+                    for (i in 0 until minOf(kw.length(), 6)) {
+                        kw.optString(i).takeIf { it.isNotBlank() }?.let { tags.add(it) }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Load related videos via /next (best effort)
+        try {
+            val nextBody = mapOf(
+                "context" to mapOf(
+                    "client" to mapOf(
+                        "clientName" to "WEB",
+                        "clientVersion" to "2.20250101.00.00",
+                        "hl" to "en",
+                        "gl" to "US"
+                    )
+                ),
+                "videoId" to videoId
+            )
+            val nextHeaders = mapOf(
+                "User-Agent" to WEB_UA,
+                "Content-Type" to "application/json"
+            )
+            val nextJson = JSONObject(app.post(NEXT_URL, headers = nextHeaders, json = nextBody).text)
+            val secondary = nextJson.optJSONObject("contents")
+                ?.optJSONObject("twoColumnWatchNextResults")
+                ?.optJSONObject("secondaryResults")
+                ?.optJSONObject("secondaryResults")
+                ?.optJSONArray("results")
+            if (secondary != null) {
+                val seen = HashSet<String>()
+                for (i in 0 until secondary.length()) {
+                    val cvr = secondary.optJSONObject(i)?.optJSONObject("compactVideoRenderer")
+                        ?: continue
+                    val rid = cvr.optString("videoId").takeIf { it.length == 11 } ?: continue
+                    if (!seen.add(rid)) continue
+                    val rTitle = readText(cvr.optJSONObject("title")) ?: continue
+                    val rThumb = bestThumbnail(cvr.optJSONObject("thumbnail"))
+                        ?: "https://i.ytimg.com/vi/$rid/hqdefault.jpg"
+                    recommendations.add(
+                        newMovieSearchResponse(
+                            rTitle,
+                            "https://www.youtube.com/watch?v=$rid",
+                            TvType.Others
+                        ) {
+                            this.posterUrl = rThumb
+                        }
+                    )
+                }
+            }
         } catch (_: Throwable) {
         }
 
@@ -167,87 +246,11 @@ class YoutubeProvider : MainAPI() {
             this.posterUrl = poster
             this.backgroundPosterUrl = poster
             this.duration = durationMin
-            this.year = year
-            this.recommendations = recommendations
             this.tags = tags.distinct()
+            this.recommendations = recommendations
             if (uploader != null) {
-                this.actors = listOf(ActorData(Actor(uploader, uploaderAvatar ?: "")))
+                this.actors = listOf(ActorData(Actor(uploader, "")))
             }
-        }
-    }
-
-    private suspend fun loadChannel(url: String): LoadResponse {
-        val info = ChannelInfo.getInfo(service, url)
-        val channelName = info.name?.takeIf { it.isNotBlank() } ?: "YouTube Channel"
-        val avatar = try {
-            info.avatars.lastOrNull()?.url
-        } catch (_: Throwable) {
-            null
-        }
-        val banner = try {
-            info.banners.lastOrNull()?.url
-        } catch (_: Throwable) {
-            null
-        }
-        val description = try {
-            info.description?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        }
-
-        var items: List<InfoItem> = emptyList()
-
-        // Open the /videos tab explicitly
-        try {
-            val tabs = info.tabs ?: emptyList()
-            val videosTab = tabs.firstOrNull { it.url?.contains("/videos") == true }
-                ?: tabs.firstOrNull()
-            if (videosTab != null) {
-                val tabExtractor = service.getChannelTabExtractor(videosTab)
-                tabExtractor.fetchPage()
-                items = tabExtractor.initialPage.items
-            }
-        } catch (_: Throwable) {
-        }
-
-        val episodes = items.mapIndexedNotNull { index, item ->
-            if (item is StreamInfoItem) toEpisode(item, index + 1) else null
-        }
-
-        return newTvSeriesLoadResponse(channelName, url, TvType.TvSeries, episodes) {
-            this.plot = description
-            this.posterUrl = avatar ?: banner
-            this.backgroundPosterUrl = banner ?: avatar
-            this.actors = listOf(ActorData(Actor(channelName, avatar ?: "")))
-        }
-    }
-
-    private suspend fun loadPlaylist(url: String): LoadResponse {
-        val info = PlaylistInfo.getInfo(service, url)
-        val playlistName = info.name?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
-        val thumbnail = try {
-            info.thumbnails.lastOrNull()?.url
-        } catch (_: Throwable) {
-            null
-        }
-        val description = try {
-            info.description?.content?.toString()?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        }
-        val items: List<InfoItem> = try {
-            info.relatedItems ?: emptyList()
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        val episodes = items.mapIndexedNotNull { index, item ->
-            if (item is StreamInfoItem) toEpisode(item, index + 1) else null
-        }
-
-        return newTvSeriesLoadResponse(playlistName, url, TvType.TvSeries, episodes) {
-            this.plot = description
-            this.posterUrl = thumbnail
-            this.backgroundPosterUrl = thumbnail
         }
     }
 
@@ -259,137 +262,159 @@ class YoutubeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        ensureInit()
-        val watchUrl = toWatchUrl(data)
+        val videoId = extractVideoId(data) ?: return false
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
         var found = false
 
-        val headers = mapOf(
-            "User-Agent" to YoutubeDownloader.USER_AGENT,
+        val clients = listOf(
+            Triple(
+                mapOf(
+                    "clientName" to "ANDROID_VR",
+                    "clientVersion" to "1.62.27",
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "androidSdkVersion" to 32,
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                "VR"
+            ),
+            Triple(
+                mapOf(
+                    "clientName" to "IOS",
+                    "clientVersion" to "20.10.4",
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                "iOS"
+            ),
+            Triple(
+                mapOf(
+                    "clientName" to "ANDROID",
+                    "clientVersion" to "20.10.38",
+                    "androidSdkVersion" to 34,
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                "Android"
+            ),
+            Triple(
+                mapOf(
+                    "clientName" to "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "clientVersion" to "2.0",
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                WEB_UA,
+                "TV"
+            )
+        )
+
+        val playHeaders = mapOf(
+            "User-Agent" to WEB_UA,
             "Referer" to "https://www.youtube.com/",
             "Origin" to "https://www.youtube.com"
         )
 
-        try {
-            val info = StreamInfo.getInfo(service, watchUrl)
-
-            // Subtitles
+        for ((clientCtx, ua, label) in clients) {
+            if (found) break
             try {
-                info.subtitles?.forEach { sub ->
-                    val subName = sub.displayLanguageName ?: sub.languageTag ?: "Subtitle"
-                    val subUrl = sub.url
-                    if (!subUrl.isNullOrBlank()) {
-                        subtitleCallback(newSubtitleFile(subName, subUrl))
+                val player = fetchPlayerJson(videoId, clientCtx, ua) ?: continue
+
+                // Subtitles
+                val captions = player.optJSONObject("captions")
+                    ?.optJSONObject("playerCaptionsTracklistRenderer")
+                    ?.optJSONArray("captionTracks")
+                if (captions != null) {
+                    for (i in 0 until captions.length()) {
+                        val cap = captions.optJSONObject(i) ?: continue
+                        val baseUrl = cap.optString("baseUrl").takeIf { it.isNotBlank() } ?: continue
+                        val langName = readText(cap.optJSONObject("name"))
+                            ?: cap.optString("languageCode").ifBlank { "Subtitle" }
+                        subtitleCallback(newSubtitleFile(langName, baseUrl))
                     }
                 }
-            } catch (_: Throwable) {
-            }
 
-            // 1) Adaptive DASH manifest - best quality, smooth playback, no buffering
-            if (!info.dashMpdUrl.isNullOrBlank()) {
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name Adaptive (DASH)",
-                        url = info.dashMpdUrl,
-                        type = ExtractorLinkType.DASH
-                    ) {
-                        this.headers = headers
-                        this.quality = Qualities.P1080.value
-                    }
-                )
-                found = true
-            }
+                val streaming = player.optJSONObject("streamingData") ?: continue
 
-            // 2) HLS manifest - live streams
-            if (!info.hlsUrl.isNullOrBlank()) {
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name Live (HLS)",
-                        url = info.hlsUrl,
-                        type = ExtractorLinkType.M3U8
-                    ) {
-                        this.headers = headers
-                        this.quality = Qualities.P1080.value
-                    }
-                )
-                found = true
-            }
+                // 1) HLS manifest (adaptive / live)
+                val hlsUrl = streaming.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
+                if (hlsUrl != null) {
+                    callback(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name Live (HLS)",
+                            url = hlsUrl,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            this.headers = playHeaders
+                            this.quality = Qualities.P1080.value
+                        }
+                    )
+                    found = true
+                }
 
-            // 3) Progressive streams (video + audio muxed) - most compatible
-            try {
-                info.videoStreams?.filter { !it.content.isNullOrBlank() }
-                    ?.sortedByDescending { heightOf(it.resolution, it.height) }
-                    ?.forEach { stream ->
-                        val height = heightOf(stream.resolution, stream.height)
-                        if (height <= 0) return@forEach
-                        val format = (stream.format?.name ?: "MP4").uppercase()
+                // 2) Progressive muxed formats (video + audio together - most compatible)
+                val formats = streaming.optJSONArray("formats")
+                if (formats != null) {
+                    for (i in 0 until formats.length()) {
+                        val f = formats.optJSONObject(i) ?: continue
+                        val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
+                        val height = f.optInt("height", 0)
+                        val qLabel = f.optString("qualityLabel")
+                            .ifBlank { if (height > 0) "${height}p" else "Auto" }
                         callback(
                             newExtractorLink(
                                 source = name,
-                                name = "$name ${height}p ($format)",
-                                url = stream.content,
+                                name = "$name $qLabel ($label)",
+                                url = directUrl,
                                 type = ExtractorLinkType.VIDEO
                             ) {
-                                this.headers = headers
+                                this.headers = playHeaders
                                 this.quality = qualityOf(height)
                             }
                         )
                         found = true
                     }
-            } catch (_: Throwable) {
-            }
+                }
 
-            // 4) Audio-only streams
-            try {
-                info.audioStreams?.filter { !it.content.isNullOrBlank() }
-                    ?.distinctBy { it.content }
-                    ?.forEach { audio ->
-                        val format = (audio.format?.name ?: "M4A").uppercase()
-                        callback(
-                            newExtractorLink(
-                                source = name,
-                                name = "$name Audio only ($format)",
-                                url = audio.content,
-                                type = ExtractorLinkType.VIDEO
-                            ) {
-                                this.headers = headers
-                                this.quality = Qualities.Unknown.value
-                            }
-                        )
-                        found = true
-                    }
-            } catch (_: Throwable) {
-            }
-
-            // 5) Last resort: video-only streams (no audio) if nothing else worked
-            if (!found) {
-                try {
-                    info.videoOnlyStreams?.filter { !it.content.isNullOrBlank() }
-                        ?.sortedByDescending { heightOf(it.resolution, it.height) }
-                        ?.forEach { stream ->
-                            val height = heightOf(stream.resolution, stream.height)
-                            if (height <= 0) return@forEach
+                // 3) Fallback: adaptiveFormats with direct URL (high quality)
+                if (!found) {
+                    val adaptive = streaming.optJSONArray("adaptiveFormats")
+                    if (adaptive != null) {
+                        for (i in 0 until adaptive.length()) {
+                            val f = adaptive.optJSONObject(i) ?: continue
+                            val mime = f.optString("mimeType")
+                            if (!mime.startsWith("video/")) continue
+                            val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
+                            val height = f.optInt("height", 0)
+                            val qLabel = f.optString("qualityLabel")
+                                .ifBlank { if (height > 0) "${height}p" else "Auto" }
                             callback(
                                 newExtractorLink(
                                     source = name,
-                                    name = "$name ${height}p [Video Only]",
-                                    url = stream.content,
+                                    name = "$name $qLabel",
+                                    url = directUrl,
                                     type = ExtractorLinkType.VIDEO
                                 ) {
-                                    this.headers = headers
+                                    this.headers = playHeaders
                                     this.quality = qualityOf(height)
                                 }
                             )
                             found = true
                         }
-                } catch (_: Throwable) {
+                    }
                 }
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
         }
 
-        // Fallback: CloudStream built-in extractors
+        // Last fallback: built-in CloudStream extractors
         if (!found) {
             try {
                 loadExtractor(watchUrl, subtitleCallback) { link ->
@@ -405,89 +430,71 @@ class YoutubeProvider : MainAPI() {
 
     // --------------------------------------------------------------- Helpers
 
-    private fun toSearchResponse(item: InfoItem): SearchResponse? {
-        val itemUrl = item.url ?: return null
-        val itemName = item.name?.takeIf { it.isNotBlank() } ?: return null
-        val thumb = try {
-            item.thumbnails.lastOrNull()?.url
+    private suspend fun fetchPlayerJson(
+        videoId: String,
+        clientCtx: Map<String, Any>,
+        userAgent: String
+    ): JSONObject? {
+        val body = mapOf(
+            "context" to mapOf("client" to clientCtx),
+            "videoId" to videoId
+        )
+        val headers = mapOf(
+            "User-Agent" to userAgent,
+            "Content-Type" to "application/json",
+            "Accept-Language" to "en-US,en;q=0.9"
+        )
+        return try {
+            val text = app.post(PLAYER_URL, headers = headers, json = body).text
+            JSONObject(text)
         } catch (_: Throwable) {
             null
         }
-        return when (item) {
-            is ChannelInfoItem -> newTvSeriesSearchResponse(itemName, itemUrl, TvType.TvSeries) {
-                this.posterUrl = thumb
-            }
-            is PlaylistInfoItem -> newTvSeriesSearchResponse(itemName, itemUrl, TvType.TvSeries) {
-                this.posterUrl = thumb
-            }
-            is StreamInfoItem -> {
-                val isLive = try {
-                    item.streamType == StreamType.LIVE_STREAM ||
-                            item.streamType == StreamType.AUDIO_LIVE_STREAM
-                } catch (_: Throwable) {
-                    false
-                }
-                newMovieSearchResponse(itemName, toWatchUrl(itemUrl), if (isLive) TvType.Live else TvType.Others) {
-                    this.posterUrl = thumb
-                }
-            }
-            else -> newMovieSearchResponse(itemName, toWatchUrl(itemUrl), TvType.Others) {
-                this.posterUrl = thumb
-            }
+    }
+
+    private fun readText(obj: JSONObject?): String? {
+        if (obj == null) return null
+        val simple = obj.optString("simpleText")
+        if (simple.isNotBlank()) return simple
+        val runs: JSONArray = obj.optJSONArray("runs") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun bestThumbnail(thumbnailObj: JSONObject?): String? {
+        val arr = thumbnailObj?.optJSONArray("thumbnails") ?: return null
+        if (arr.length() == 0) return null
+        val last = arr.optJSONObject(arr.length() - 1) ?: return null
+        val u = last.optString("url")
+        return when {
+            u.startsWith("//") -> "https:$u"
+            u.isNotBlank() -> u
+            else -> null
         }
     }
 
-    private fun toEpisode(item: StreamInfoItem, number: Int): Episode {
-        val watchUrl = toWatchUrl(item.url ?: "")
-        val thumb = try {
-            item.thumbnails.lastOrNull()?.url
-        } catch (_: Throwable) {
-            null
+    private fun isLiveRenderer(vr: JSONObject): Boolean {
+        val badges = vr.optJSONArray("badges") ?: return false
+        for (i in 0 until badges.length()) {
+            val label = badges.optJSONObject(i)
+                ?.optJSONObject("metadataBadgeRenderer")
+                ?.optString("label")
+                .orEmpty()
+            if (label.equals("LIVE", ignoreCase = true)) return true
         }
-        return newEpisode(watchUrl) {
-            this.name = item.name ?: "Video $number"
-            this.posterUrl = thumb
-            this.data = watchUrl
-            this.season = 1
-            this.episode = number
-        }
+        return false
     }
-
-    private fun isChannelUrl(url: String): Boolean =
-        url.contains("/channel/") || url.contains("/c/") ||
-                url.contains("/user/") || url.contains("/@")
-
-    private fun isPlaylistUrl(url: String): Boolean =
-        url.contains("list=") || url.contains("/playlist")
 
     private fun extractVideoId(url: String): String? {
-        val patterns = listOf(
-            Regex("""[?&]v=([\w-]{11})"""),
-            Regex("""youtu\.be/([\w-]{11})"""),
-            Regex("""/shorts/([\w-]{11})"""),
-            Regex("""/embed/([\w-]{11})"""),
-            Regex("""/live/([\w-]{11})"""),
-            Regex("""/v/([\w-]{11})""")
-        )
-        for (pattern in patterns) {
-            pattern.find(url)?.let { return it.groupValues[1] }
+        val trimmed = url.trim()
+        if (trimmed.length == 11 && trimmed.matches(Regex("""[\w-]{11}"""))) return trimmed
+        for (pattern in VIDEO_ID_PATTERNS) {
+            pattern.find(trimmed)?.let { return it.groupValues[1] }
         }
         return null
-    }
-
-    private fun toWatchUrl(url: String): String {
-        val id = extractVideoId(url)
-        return if (id != null) "https://www.youtube.com/watch?v=$id" else url
-    }
-
-    private fun heightOf(resolution: String?, fallbackHeight: Int): Int {
-        if (!resolution.isNullOrBlank()) {
-            val match = Regex("""(\d+)\s*p""").find(resolution)
-            if (match != null) {
-                match.groupValues[1].toIntOrNull()?.let { return it }
-            }
-        }
-        return fallbackHeight
     }
 
     private fun qualityOf(height: Int): Int = when {

@@ -1,7 +1,7 @@
-version = 1
+version = 2
 
 cloudstream {
-    description = "Watch YouTube videos, trending, music, gaming, movies, podcasts and live streams in CloudStream. No API key, no login required."
+    description = "Watch YouTube videos, music, gaming, movies, podcasts and live streams in CloudStream and Dartotsu. Pure InnerTube API, zero external dependencies, no API key, no login required."
     authors = listOf("HHO08")
     language = "all"
     status = 1 // 0: Down, 1: Ok, 2: Slow, 3: Beta-only

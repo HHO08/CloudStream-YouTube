@@ -77,11 +77,7 @@ subprojects {
         implementation(kotlin("stdlib"))
         implementation("com.github.Blatzar:NiceHttp:0.4.11")
         implementation("org.jsoup:jsoup:1.18.3")
-        // Do not bump Jackson above 2.13.1 (breaks older Android devices)
         implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
-        // YouTube extraction engine - no API key / no login needed
-        implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
-        implementation("com.squareup.okhttp3:okhttp:4.12.0")
     }
 }
 
