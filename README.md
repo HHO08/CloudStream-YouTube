@@ -10,6 +10,7 @@ A CloudStream repository containing multiple separate anime extensions in one re
 |---|---|---|---|
 | **Aniyan** | `aniyan.to` | EN | Watch anime in HD with Sub & Dub via `/data/` JSON API |
 | **Anime3rb** | `anime3rb.com` | AR | Watch Arabic-subbed anime in HD (with Cloudflare bypass) |
+| **WitAnime** | `witanime.site` | AR | Watch Arabic-subbed anime in HD |
 
 ## التثبيت / Install
 
