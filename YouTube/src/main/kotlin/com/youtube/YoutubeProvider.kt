@@ -323,6 +323,10 @@ class YoutubeProvider : MainAPI() {
             "Origin" to "https://www.youtube.com"
         )
 
+        val fallbackVideo = mutableListOf<Triple<Int, String, String>>()
+        var fallbackAudioUrl: String? = null
+        var fallbackAudioBitrate = -1
+
         for ((clientCtx, ua, label) in clients) {
             if (found) break
             try {
@@ -409,7 +413,50 @@ class YoutubeProvider : MainAPI() {
                         found = true
                     }
                 }
+
+                // Collect adaptive formats as fallback so Dartotsu never gets empty streams
+                val adaptive = streaming.optJSONArray("adaptiveFormats")
+                if (adaptive != null && adaptive.length() > 0) {
+                    for (i in 0 until adaptive.length()) {
+                        val f = adaptive.optJSONObject(i) ?: continue
+                        val mime = f.optString("mimeType")
+                        val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
+                        if (mime.startsWith("audio/")) {
+                            val br = f.optInt("bitrate", 0)
+                            if (br > fallbackAudioBitrate) {
+                                fallbackAudioBitrate = br
+                                fallbackAudioUrl = directUrl
+                            }
+                        } else if (mime.startsWith("video/")) {
+                            val height = f.optInt("height", 0)
+                            val qLabel = f.optString("qualityLabel")
+                                .ifBlank { if (height > 0) "${height}p" else "Auto" }
+                            fallbackVideo.add(Triple(height, qLabel, directUrl))
+                        }
+                    }
+                }
             } catch (_: Throwable) {
+            }
+        }
+
+        if (!found && fallbackVideo.isNotEmpty()) {
+            fallbackVideo.sortByDescending { it.first }
+            for ((height, qLabel, directUrl) in fallbackVideo) {
+                if (!seenUrls.add(directUrl)) continue
+                val link = newExtractorLink(
+                    source = name,
+                    name = "$name $qLabel",
+                    url = directUrl,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    this.headers = playHeaders
+                    this.quality = qualityOf(height)
+                }
+                if (fallbackAudioUrl != null) {
+                    attachAudioTrack(link, fallbackAudioUrl!!, playHeaders)
+                }
+                callback(link)
+                found = true
             }
         }
 
