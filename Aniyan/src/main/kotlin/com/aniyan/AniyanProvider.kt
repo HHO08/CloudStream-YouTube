@@ -1,11 +1,16 @@
 package com.aniyan
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import java.net.URLEncoder
 
 class AniyanProvider : MainAPI() {
     override var mainUrl = "https://aniyan.to"
@@ -16,115 +21,229 @@ class AniyanProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)
 
     override val mainPage = mainPageOf(
-        "$mainUrl/home" to "Latest Episodes",
-        "$mainUrl/browse?list=new" to "New Releases",
-        "$mainUrl/browse?list=completed" to "Completed",
-        "$mainUrl/browse?list=upcoming" to "Upcoming"
+        "$mainUrl/data/browse?sort=latest_episode" to "Latest Episodes",
+        "$mainUrl/data/browse?sort=updated_at" to "Recently Updated",
+        "$mainUrl/data/browse?sort=views" to "Most Popular",
+        "$mainUrl/data/browse?status=Finished%20Airing" to "Completed"
     )
+
+    private val mapper = jacksonObjectMapper()
 
     private val headers = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept" to "application/json",
         "Referer" to "$mainUrl/"
     )
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (page > 1 && request.data.contains("browse")) "${request.data}&page=$page" else request.data
-        val doc = app.get(url, headers = headers).document
-        val items = mutableListOf<SearchResponse>()
-        val seen = HashSet<String>()
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class BrowseResponse(
+        val anime: List<AnimeItem> = emptyList()
+    )
 
-        doc.select("a[href^=/anime/], a[href^=/watch/]").forEach { el ->
-            val rawHref = el.attr("href")
-            val slug = rawHref.substringAfter("/anime/").substringAfter("/watch/")
-                .substringBefore("?").substringBefore("/").trim()
-            if (slug.isBlank() || !seen.add(slug)) return@forEach
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class DetailResponse(
+        val anime: List<AnimeDetail> = emptyList()
+    )
 
-            val img = el.selectFirst("img")
-            val title = (img?.attr("alt") ?: el.text()).trim().ifBlank { return@forEach }
-            val poster = img?.attr("src")?.takeIf { it.isNotBlank() }
-                ?: img?.attr("data-src")?.takeIf { it.isNotBlank() }
-            val fullPoster = poster?.let { fixUrlNull(it) }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class AnimeItem(
+        val id: Int? = null,
+        val slug: String? = null,
+        val title: String? = null,
+        val poster: String? = null,
+        @JsonProperty("background_image") val backgroundImage: String? = null,
+        val type: String? = null,
+        @JsonProperty("is_sub") val isSub: Int? = null,
+        @JsonProperty("is_dub") val isDub: Int? = null
+    )
 
-            items.add(
-                newAnimeSearchResponse(title, "$mainUrl/anime/$slug", TvType.Anime) {
-                    this.posterUrl = fullPoster
-                }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class GenreItem(
+        val slug: String? = null,
+        val name: String? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class ChapterItem(
+        val id: Int? = null,
+        @JsonProperty("chapter_number") val chapterNumber: String? = null,
+        val title: String? = null,
+        @JsonProperty("is_sub") val isSub: Int? = null,
+        @JsonProperty("is_dub") val isDub: Int? = null,
+        @JsonProperty("s_id") val sId: Int? = null,
+        @JsonProperty("mal_id") val malId: Int? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class AnimeDetail(
+        val id: Int? = null,
+        val slug: String? = null,
+        val title: String? = null,
+        val poster: String? = null,
+        @JsonProperty("background_image") val backgroundImage: String? = null,
+        @JsonProperty("short_description") val shortDescription: String? = null,
+        val description: String? = null,
+        val type: String? = null,
+        val status: String? = null,
+        val year: Int? = null,
+        val score: String? = null,
+        val genres: List<GenreItem> = emptyList(),
+        val chapters: List<ChapterItem> = emptyList(),
+        @JsonProperty("mal_id") val malId: Int? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class ServersResponse(
+        val ok: Boolean? = null,
+        val servers: ServerGroups? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class ServerGroups(
+        val sub: List<ServerLink> = emptyList(),
+        val dub: List<ServerLink> = emptyList()
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class ServerLink(
+        val name: String? = null,
+        val link: String? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class MegaPlaySourcesResponse(
+        val sources: List<MegaPlaySource> = emptyList(),
+        val tracks: List<MegaPlayTrack> = emptyList()
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class MegaPlaySource(
+        val file: String? = null,
+        val type: String? = null
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private data class MegaPlayTrack(
+        val file: String? = null,
+        val label: String? = null,
+        val kind: String? = null
+    )
+
+    private fun AnimeItem.toSearchResponse(): SearchResponse? {
+        val s = slug?.trim().orEmpty()
+        val t = title?.trim().orEmpty()
+        if (s.isEmpty() || t.isEmpty()) return null
+        val tvType = when {
+            type.equals("Movie", ignoreCase = true) -> TvType.AnimeMovie
+            type.equals("OVA", ignoreCase = true) -> TvType.OVA
+            else -> TvType.Anime
+        }
+        return newAnimeSearchResponse(t, "$mainUrl/anime/$s", tvType) {
+            this.posterUrl = poster?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) }
+            addDubStatus(
+                dubExist = (isDub ?: 0) > 0,
+                subExist = (isSub ?: 0) > 0,
+                dubEpisodes = isDub,
+                subEpisodes = isSub
             )
         }
+    }
 
-        return newHomePageResponse(request.name, items, hasNext = request.data.contains("browse"))
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val sep = if (request.data.contains("?")) "&" else "?"
+        val url = "${request.data}${sep}page=$page"
+        val json = app.get(url, headers = headers).text
+        val parsed = runCatching { mapper.readValue<BrowseResponse>(json) }.getOrNull()
+        val items = parsed?.anime?.mapNotNull { it.toSearchResponse() }.orEmpty()
+        return newHomePageResponse(request.name, items, hasNext = items.size >= 12)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        val encoded = java.net.URLEncoder.encode(q, "UTF-8")
-        val doc = app.get("$mainUrl/browse?q=$encoded", headers = headers).document
-        val results = mutableListOf<SearchResponse>()
-        val seen = HashSet<String>()
+        val encoded = URLEncoder.encode(q, "UTF-8")
 
-        doc.select("a[href^=/anime/]").forEach { el ->
-            val slug = el.attr("href").substringAfter("/anime/")
-                .substringBefore("?").substringBefore("/").trim()
-            if (slug.isBlank() || !seen.add(slug)) return@forEach
-            val img = el.selectFirst("img")
-            val title = (img?.attr("alt") ?: el.text()).trim().ifBlank { return@forEach }
-            val poster = img?.attr("src")?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) }
+        val browseJson = runCatching {
+            app.get("$mainUrl/data/browse?keyword=$encoded", headers = headers).text
+        }.getOrNull()
+        val browseItems = browseJson?.let {
+            runCatching { mapper.readValue<BrowseResponse>(it).anime.mapNotNull { a -> a.toSearchResponse() } }.getOrNull()
+        }.orEmpty()
+        if (browseItems.isNotEmpty()) return browseItems
 
-            results.add(
-                newAnimeSearchResponse(title, "$mainUrl/anime/$slug", TvType.Anime) {
-                    this.posterUrl = poster
-                }
-            )
-        }
-        return results
+        val suggestJson = runCatching {
+            app.get("$mainUrl/data/suggest?q=$encoded", headers = headers).text
+        }.getOrNull()
+        return suggestJson?.let {
+            runCatching { mapper.readValue<BrowseResponse>(it).anime.mapNotNull { a -> a.toSearchResponse() } }.getOrNull()
+        }.orEmpty()
     }
 
     override suspend fun load(url: String): LoadResponse {
         val slug = url.substringAfter("/anime/").substringAfter("/watch/")
             .substringBefore("?").substringBefore("/").trim()
-        val animeUrl = "$mainUrl/anime/$slug"
-        val doc = app.get(animeUrl, headers = headers).document
+        val encoded = URLEncoder.encode(slug, "UTF-8")
+        val json = app.get("$mainUrl/data/anime?slug=$encoded", headers = headers).text
+        val detail = mapper.readValue<DetailResponse>(json).anime.firstOrNull()
+            ?: throw ErrorLoadingException("Anime not found: $slug")
 
-        val title = doc.selectFirst("h1")?.text()?.trim()?.ifBlank { null }
-            ?: doc.title().substringBefore("-").trim().ifBlank { slug }
-        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
-            ?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) }
-            ?: doc.selectFirst("img[src*=thumbnail], img[src*=tmdb]")?.attr("src")
-                ?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) }
-        val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-
-        val episodes = mutableListOf<Episode>()
-        val watchLinks = doc.select("a[href*=/watch/$slug]")
-        val seenEps = HashSet<Int>()
-        for (a in watchLinks) {
-            val href = a.attr("href")
-            val epNum = Regex("""ep=(\d+)""").find(href)?.groupValues?.get(1)?.toIntOrNull() ?: continue
-            if (!seenEps.add(epNum)) continue
-            episodes.add(
-                newEpisode("$mainUrl/watch/$slug?ep=$epNum") {
-                    this.name = "Episode $epNum"
-                    this.episode = epNum
-                }
-            )
+        val title = detail.title?.trim().orEmpty().ifBlank { slug }
+        val poster = detail.poster?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) }
+        val bg = detail.backgroundImage?.takeIf { it.isNotBlank() }?.let { fixUrlNull(it) } ?: poster
+        val plot = detail.description?.takeIf { it.isNotBlank() } ?: detail.shortDescription
+        val tvType = when {
+            detail.type.equals("Movie", ignoreCase = true) -> TvType.AnimeMovie
+            detail.type.equals("OVA", ignoreCase = true) -> TvType.OVA
+            else -> TvType.Anime
+        }
+        val showStatus = when {
+            detail.status.equals("Finished Airing", ignoreCase = true) -> ShowStatus.Completed
+            detail.status.equals("Currently Airing", ignoreCase = true) -> ShowStatus.Ongoing
+            else -> null
         }
 
-        if (episodes.isEmpty()) {
-            episodes.add(
-                newEpisode("$mainUrl/watch/$slug?ep=1") {
-                    this.name = "Episode 1"
-                    this.episode = 1
-                }
-            )
+        val subEpisodes = mutableListOf<Episode>()
+        val dubEpisodes = mutableListOf<Episode>()
+
+        for (ch in detail.chapters) {
+            val chapterId = ch.id ?: continue
+            val epNum = ch.chapterNumber?.toFloatOrNull()?.toInt()
+            val epTitle = ch.title?.trim()?.takeIf { it.isNotBlank() }
+                ?: epNum?.let { "Episode $it" }
+                ?: "Episode"
+            val dataUrl = "$mainUrl/data/servers?chapter=$chapterId"
+
+            if ((ch.isSub ?: 1) > 0) {
+                subEpisodes.add(
+                    newEpisode(dataUrl) {
+                        this.name = epTitle
+                        this.episode = epNum
+                    }
+                )
+            }
+            if ((ch.isDub ?: 0) > 0) {
+                dubEpisodes.add(
+                    newEpisode(dataUrl) {
+                        this.name = epTitle
+                        this.episode = epNum
+                    }
+                )
+            }
         }
 
-        episodes.sortBy { it.episode }
+        subEpisodes.sortBy { it.episode ?: Int.MAX_VALUE }
+        dubEpisodes.sortBy { it.episode ?: Int.MAX_VALUE }
 
-        return newAnimeLoadResponse(title, animeUrl, TvType.Anime) {
+        return newAnimeLoadResponse(title, "$mainUrl/anime/$slug", tvType) {
             this.posterUrl = poster
-            this.backgroundPosterUrl = poster
+            this.backgroundPosterUrl = bg
             this.plot = plot
-            addEpisodes(DubStatus.Subbed, episodes)
+            this.year = detail.year
+            this.showStatus = showStatus
+            this.score = Score.from10(detail.score)
+            this.tags = detail.genres.mapNotNull { it.name?.trim()?.takeIf { g -> g.isNotBlank() } }
+            if (subEpisodes.isNotEmpty()) addEpisodes(DubStatus.Subbed, subEpisodes)
+            if (dubEpisodes.isNotEmpty()) addEpisodes(DubStatus.Dubbed, dubEpisodes)
         }
     }
 
@@ -135,98 +254,105 @@ class AniyanProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         var found = false
-        val html = try {
+        val serversJson = try {
             app.get(data, headers = headers).text
         } catch (_: Throwable) {
             return false
         }
 
-        // 1) Look for megaplay.buzz / embed iframe URLs in the watch page
-        val embedUrls = Regex("""https?://megaplay\.buzz/stream/[^\s"'<>]+""")
-            .findAll(html).map { it.value }.distinct().toList()
-
-        for (embedUrl in embedUrls) {
-            if (extractFromEmbed(embedUrl, subtitleCallback, callback)) {
-                found = true
-            }
+        val parsed = runCatching { mapper.readValue<ServersResponse>(serversJson) }.getOrNull()
+        val allServers = buildList {
+            parsed?.servers?.sub?.forEach { add("SUB" to it) }
+            parsed?.servers?.dub?.forEach { add("DUB" to it) }
         }
 
-        // 2) Try any direct m3u8/mp4 URLs present in the page
-        if (!found) {
-            val directUrls = Regex("""https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*""")
-                .findAll(html).map { it.value }.distinct().toList()
-            for (u in directUrls) {
-                val isM3u8 = u.contains(".m3u8")
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name ${if (isM3u8) "HLS" else "MP4"}",
-                        url = u,
-                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                    ) {
-                        this.headers = mapOf("Referer" to "$mainUrl/")
-                        this.quality = Qualities.P1080.value
-                    }
-                )
-                found = true
-            }
-        }
+        val seenEmbeds = HashSet<String>()
+        for ((langTag, server) in allServers) {
+            val embedUrl = server.link?.trim().orEmpty()
+            if (embedUrl.isBlank() || !seenEmbeds.add(embedUrl)) continue
 
-        // 3) Fallback: MAL ID -> megaplay.buzz/stream/mal/<mal>/<ep>/sub
-        if (!found) {
-            val epNum = Regex("""ep=(\d+)""").find(data)?.groupValues?.get(1) ?: "1"
-            val malId = Regex("""mal[_-]?id["']?\s*[:=]\s*["']?(\d+)""").find(html)?.groupValues?.get(1)
-            if (malId != null) {
-                for (langKey in listOf("sub", "dub")) {
-                    val embed = "https://megaplay.buzz/stream/mal/$malId/$epNum/$langKey"
-                    if (extractFromEmbed(embed, subtitleCallback, callback)) {
-                        found = true
-                    }
+            // 1) Try CloudStream's built-in extractors first
+            val extracted = runCatching {
+                var got = false
+                loadExtractor(embedUrl, "$mainUrl/", subtitleCallback) { link ->
+                    got = true
+                    callback(link)
                 }
+                got
+            }.getOrDefault(false)
+            if (extracted) {
+                found = true
+                continue
+            }
+
+            // 2) Fallback: fetch embed page -> getSources for direct m3u8 & subtitles
+            if (extractFromMegaPlay(embedUrl, "$name $langTag (${server.name ?: "Server"})", subtitleCallback, callback)) {
+                found = true
             }
         }
 
         return found
     }
 
-    private suspend fun extractFromEmbed(
+    private suspend fun extractFromMegaPlay(
         embedUrl: String,
+        label: String,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         var found = false
-        try {
-            val embedHeaders = mapOf(
-                "User-Agent" to headers["User-Agent"].orEmpty(),
-                "Referer" to "$mainUrl/"
-            )
-            val body = app.get(embedUrl, headers = embedHeaders).text
-            val m3u8s = Regex("""https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*""")
-                .findAll(body).map { it.value.replace("\\/", "/") }.distinct().toList()
-            for (u in m3u8s) {
+        val embedHeaders = mapOf(
+            "User-Agent" to headers["User-Agent"].orEmpty(),
+            "Referer" to "$mainUrl/"
+        )
+        val html = runCatching { app.get(embedUrl, headers = embedHeaders).text }.getOrNull() ?: return false
+        val dataId = Regex("""data-id=["'](\d+)["']""").find(html)?.groupValues?.get(1) ?: return false
+
+        val origin = Regex("""^(https?://[^/]+)""").find(embedUrl)?.groupValues?.get(1) ?: "https://megaplay.buzz"
+        val sourcesUrl = "$origin/stream/getSources?id=$dataId"
+        val sourcesJson = runCatching {
+            app.get(
+                sourcesUrl,
+                headers = mapOf(
+                    "User-Agent" to headers["User-Agent"].orEmpty(),
+                    "Referer" to embedUrl,
+                    "X-Requested-With" to "XMLHttpRequest"
+                )
+            ).text
+        }.getOrNull() ?: return false
+
+        val parsed = runCatching { mapper.readValue<MegaPlaySourcesResponse>(sourcesJson) }.getOrNull()
+        parsed?.tracks?.forEach { tr ->
+            val subUrl = tr.file?.trim().orEmpty()
+            if (subUrl.isNotBlank() && tr.kind.equals("captions", ignoreCase = true)) {
+                subtitleCallback(
+                    newSubtitleFile(
+                        lang = tr.label ?: "English",
+                        url = subUrl
+                    )
+                )
+            }
+        }
+        parsed?.sources?.forEach { src ->
+            val streamUrl = src.file?.trim().orEmpty()
+            if (streamUrl.isNotBlank()) {
+                val isM3u8 = streamUrl.contains(".m3u8") || src.type.equals("hls", ignoreCase = true)
                 callback(
                     newExtractorLink(
                         source = name,
-                        name = "$name (Megaplay)",
-                        url = u,
-                        type = ExtractorLinkType.M3U8
+                        name = label,
+                        url = streamUrl,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     ) {
                         this.headers = mapOf(
                             "User-Agent" to headers["User-Agent"].orEmpty(),
-                            "Referer" to "https://megaplay.buzz/"
+                            "Referer" to "$origin/"
                         )
                         this.quality = Qualities.P1080.value
                     }
                 )
                 found = true
             }
-            if (!found) {
-                loadExtractor(embedUrl, "$mainUrl/", subtitleCallback) { link ->
-                    found = true
-                    callback(link)
-                }
-            }
-        } catch (_: Throwable) {
         }
         return found
     }
