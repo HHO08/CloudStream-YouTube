@@ -264,18 +264,10 @@ class YoutubeProvider : MainAPI() {
     ): Boolean {
         val videoId = extractVideoId(data) ?: return false
         val watchUrl = "https://www.youtube.com/watch?v=$videoId"
-        var foundWithAudio = false
+        var found = false
         var subtitlesLoaded = false
         val seenUrls = HashSet<String>()
 
-        // Save silent adaptive video-only links ONLY as a last resort if NO client gives audio+video
-        val fallbackVideoOnly = mutableListOf<Triple<Int, String, String>>()
-        var fallbackAudioUrl: String? = null
-        var fallbackAudioBitrate = -1
-        val diag = mutableListOf<String>()
-
-        // Query clients until we get REAL audio+video (DASH / HLS / muxed MP4).
-        // Do NOT stop at silent adaptiveFormats!
         val clients = listOf(
             Triple(
                 mapOf(
@@ -332,16 +324,10 @@ class YoutubeProvider : MainAPI() {
         )
 
         for ((clientCtx, ua, label) in clients) {
-            if (foundWithAudio) break
+            if (found) break
             try {
-                val player = fetchPlayerJson(videoId, clientCtx, ua)
-                if (player == null) {
-                    diag.add("$label:null")
-                    continue
-                }
-                val status = player.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                val player = fetchPlayerJson(videoId, clientCtx, ua) ?: continue
 
-                // Subtitles (load once)
                 if (!subtitlesLoaded) {
                     val captions = player.optJSONObject("captions")
                         ?.optJSONObject("playerCaptionsTracklistRenderer")
@@ -358,17 +344,7 @@ class YoutubeProvider : MainAPI() {
                     }
                 }
 
-                val streaming = player.optJSONObject("streamingData")
-                if (streaming == null) {
-                    diag.add("$label:$status")
-                    continue
-                }
-
-                val dashLen = if (streaming.optString("dashManifestUrl").isNotBlank()) 1 else 0
-                val hlsLen = if (streaming.optString("hlsManifestUrl").isNotBlank()) 1 else 0
-                val fmtLen = streaming.optJSONArray("formats")?.length() ?: 0
-                val adpLen = streaming.optJSONArray("adaptiveFormats")?.length() ?: 0
-                diag.add("$label(d=$dashLen,h=$hlsLen,f=$fmtLen,a=$adpLen)")
+                val streaming = player.optJSONObject("streamingData") ?: continue
 
                 // 1) DASH manifest (video + audio synchronized)
                 val dashUrl = streaming.optString("dashManifestUrl").takeIf { it.isNotBlank() }
@@ -376,7 +352,7 @@ class YoutubeProvider : MainAPI() {
                     callback(
                         newExtractorLink(
                             source = name,
-                            name = "$name Auto DASH (Audio+Video)",
+                            name = "$name Auto (DASH)",
                             url = dashUrl,
                             type = ExtractorLinkType.DASH
                         ) {
@@ -384,16 +360,16 @@ class YoutubeProvider : MainAPI() {
                             this.quality = Qualities.P1080.value
                         }
                     )
-                    foundWithAudio = true
+                    found = true
                 }
 
-                // 2) HLS manifest (adaptive / live, video + audio synchronized)
+                // 2) HLS manifest (adaptive video + audio synchronized)
                 val hlsUrl = streaming.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
                 if (hlsUrl != null && seenUrls.add(hlsUrl)) {
                     callback(
                         newExtractorLink(
                             source = name,
-                            name = "$name Auto HLS (Audio+Video)",
+                            name = "$name Auto (HLS)",
                             url = hlsUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
@@ -401,10 +377,10 @@ class YoutubeProvider : MainAPI() {
                             this.quality = Qualities.P1080.value
                         }
                     )
-                    foundWithAudio = true
+                    found = true
                 }
 
-                // 3) Progressive muxed MP4 formats (itag 18/22: video + audio in ONE file)
+                // 3) Progressive muxed MP4 (video + audio in one file)
                 val formats = streaming.optJSONArray("formats")
                 if (formats != null && formats.length() > 0) {
                     val muxed = mutableListOf<Triple<Int, String, String>>()
@@ -422,7 +398,7 @@ class YoutubeProvider : MainAPI() {
                         callback(
                             newExtractorLink(
                                 source = name,
-                                name = "$name $qLabel MP4 (Audio+Video)",
+                                name = "$name $qLabel ($label)",
                                 url = directUrl,
                                 type = ExtractorLinkType.VIDEO
                             ) {
@@ -430,83 +406,25 @@ class YoutubeProvider : MainAPI() {
                                 this.quality = qualityOf(height)
                             }
                         )
-                        foundWithAudio = true
-                    }
-                }
-
-                // Collect adaptiveFormats as fallback only (do NOT set foundWithAudio!)
-                val adaptive = streaming.optJSONArray("adaptiveFormats")
-                if (adaptive != null && adaptive.length() > 0) {
-                    for (i in 0 until adaptive.length()) {
-                        val f = adaptive.optJSONObject(i) ?: continue
-                        val mime = f.optString("mimeType")
-                        val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
-                        if (mime.startsWith("audio/")) {
-                            val br = f.optInt("bitrate", 0)
-                            if (br > fallbackAudioBitrate) {
-                                fallbackAudioBitrate = br
-                                fallbackAudioUrl = directUrl
-                            }
-                        } else if (mime.startsWith("video/")) {
-                            val height = f.optInt("height", 0)
-                            val qLabel = f.optString("qualityLabel")
-                                .ifBlank { if (height > 0) "${height}p" else "Auto" }
-                            fallbackVideoOnly.add(Triple(height, qLabel, directUrl))
-                        }
+                        found = true
                     }
                 }
             } catch (_: Throwable) {
             }
         }
 
-        // If NO client returned muxed/HLS/DASH, try CloudStream built-in extractors
-        if (!foundWithAudio) {
+        // Fallback: built-in CloudStream extractors
+        if (!found) {
             try {
                 loadExtractor(watchUrl, subtitleCallback) { link ->
-                    foundWithAudio = true
+                    found = true
                     callback(link)
                 }
             } catch (_: Throwable) {
             }
         }
 
-        // Absolute last resort: emit adaptive video-only links + audio-only link with diagnostics
-        if (!foundWithAudio && fallbackVideoOnly.isNotEmpty()) {
-            val diagTag = diag.joinToString(",")
-            fallbackVideoOnly.sortByDescending { it.first }
-            for ((height, qLabel, directUrl) in fallbackVideoOnly) {
-                if (!seenUrls.add(directUrl)) continue
-                val link = newExtractorLink(
-                    source = name,
-                    name = "$name $qLabel [Video Only] $diagTag",
-                    url = directUrl,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.headers = playHeaders
-                    this.quality = qualityOf(height)
-                }
-                if (fallbackAudioUrl != null) {
-                    attachAudioTrack(link, fallbackAudioUrl!!, playHeaders)
-                }
-                callback(link)
-                foundWithAudio = true
-            }
-            if (fallbackAudioUrl != null && seenUrls.add(fallbackAudioUrl!!)) {
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name [Audio Only] ${fallbackAudioBitrate / 1000}kbps",
-                        url = fallbackAudioUrl!!,
-                        type = ExtractorLinkType.VIDEO
-                    ) {
-                        this.headers = playHeaders
-                        this.quality = Qualities.Unknown.value
-                    }
-                )
-            }
-        }
-
-        return foundWithAudio
+        return found
     }
 
     /**
