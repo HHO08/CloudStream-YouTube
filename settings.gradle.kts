@@ -18,4 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "CloudStream-Aniyan"
 
-include(":Aniyan", ":Anime3rb", ":WitAnime")
+include(":Aniyan", ":Anime3rb", ":WitAnime", ":Cartoony")
