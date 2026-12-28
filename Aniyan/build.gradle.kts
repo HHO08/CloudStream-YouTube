@@ -1,4 +1,4 @@
-version = 2
+version = 3
 
 cloudstream {
     description = "Watch anime in HD from aniyan.to with Sub & Dub support."
