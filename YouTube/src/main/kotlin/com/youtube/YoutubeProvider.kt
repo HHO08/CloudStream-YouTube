@@ -413,17 +413,6 @@ class YoutubeProvider : MainAPI() {
             }
         }
 
-        // Fallback: built-in CloudStream extractors
-        if (!found) {
-            try {
-                loadExtractor(watchUrl, subtitleCallback) { link ->
-                    found = true
-                    callback(link)
-                }
-            } catch (_: Throwable) {
-            }
-        }
-
         return found
     }
 
