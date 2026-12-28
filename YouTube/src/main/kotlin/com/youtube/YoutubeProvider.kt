@@ -333,17 +333,20 @@ class YoutubeProvider : MainAPI() {
         var subtitlesLoaded = false
         val seenUrls = HashSet<String>()
 
+        // ANDROID_VR first for instant playback (avoids wasting seconds on slower clients)
         val clients = listOf(
             Triple(
                 mapOf(
-                    "clientName" to "ANDROID_TESTSUITE",
-                    "clientVersion" to "1.9",
-                    "androidSdkVersion" to 30,
+                    "clientName" to "ANDROID_VR",
+                    "clientVersion" to "1.62.27",
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "androidSdkVersion" to 32,
                     "hl" to "en",
                     "gl" to "US"
                 ),
-                "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
-                "Muxed"
+                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                "VR"
             ),
             Triple(
                 mapOf(
@@ -367,19 +370,6 @@ class YoutubeProvider : MainAPI() {
                 ),
                 "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
                 "Android"
-            ),
-            Triple(
-                mapOf(
-                    "clientName" to "ANDROID_VR",
-                    "clientVersion" to "1.62.27",
-                    "deviceMake" to "Oculus",
-                    "deviceModel" to "Quest 3",
-                    "androidSdkVersion" to 32,
-                    "hl" to "en",
-                    "gl" to "US"
-                ),
-                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                "VR"
             ),
             Triple(
                 mapOf(
@@ -512,6 +502,8 @@ class YoutubeProvider : MainAPI() {
                             fallbackVideo.add(f)
                         }
                     }
+                    // Stop immediately once we have both video + audio (instant startup!)
+                    if (fallbackVideo.isNotEmpty() && bestAudioObj != null) break
                 }
             } catch (_: Throwable) {
             }
