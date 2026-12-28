@@ -1,4 +1,4 @@
-package com.aniyan
+package com.anime3rb
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.CloudflareKiller

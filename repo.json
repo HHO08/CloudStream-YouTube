@@ -1,7 +1,7 @@
 {
-  "name": "Aniyan",
+  "name": "HHO08 Anime Repo",
   "iconUrl": "https://www.google.com/s2/favicons?domain=aniyan.to&sz=128",
-  "description": "Aniyan (aniyan.to) Anime provider for CloudStream and Dartotsu - Watch anime in HD with Sub & Dub.",
+  "description": "CloudStream anime extensions repository featuring Aniyan (EN Sub/Dub) and Anime3rb (AR).",
   "manifestVersion": 1,
   "pluginLists": [
     "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/plugins.json"

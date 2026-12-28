@@ -8,6 +8,5 @@ import com.lagradost.cloudstream3.plugins.Plugin
 class AniyanPlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(AniyanProvider())
-        registerMainAPI(Anime3rbProvider())
     }
 }
