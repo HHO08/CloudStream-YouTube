@@ -77,6 +77,11 @@ class YoutubeProvider : MainAPI() {
                                         sock.soTimeout = 5000
                                         val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                                         val requestLine = reader.readLine() ?: ""
+                                        // Drain all request headers to prevent TCP RST on close
+                                        var headerLine = reader.readLine()
+                                        while (!headerLine.isNullOrEmpty()) {
+                                            headerLine = reader.readLine()
+                                        }
                                         val path = requestLine.split(" ").getOrNull(1).orEmpty()
                                         val key = path.substringAfterLast("/").substringBefore(".").substringBefore("?")
                                         val xml = manifests[key]
@@ -94,6 +99,7 @@ class YoutubeProvider : MainAPI() {
                                             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
                                         }
                                         out.flush()
+                                        sock.shutdownOutput()
                                     } catch (_: Throwable) {
                                     } finally {
                                         try { sock.close() } catch (_: Throwable) {}
