@@ -1,4 +1,4 @@
-version = 10
+version = 11
 
 cloudstream {
     description = "Watch YouTube videos, music, gaming, movies, podcasts and live streams in CloudStream and Dartotsu. Pure InnerTube API, zero external dependencies, no API key, no login required."

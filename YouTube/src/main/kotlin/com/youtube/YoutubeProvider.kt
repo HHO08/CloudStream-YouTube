@@ -49,6 +49,65 @@ class YoutubeProvider : MainAPI() {
             Regex("""/live/([\w-]{11})"""),
             Regex("""/v/([\w-]{11})""")
         )
+
+        private val manifests = ConcurrentHashMap<String, String>()
+        @Volatile
+        private var serverPort: Int = -1
+        private val serverLock = Any()
+
+        private fun ensureLocalServer(): Int {
+            if (serverPort > 0) return serverPort
+            synchronized(serverLock) {
+                if (serverPort > 0) return serverPort
+                try {
+                    val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+                    serverPort = ss.localPort
+                    Thread({
+                        while (!ss.isClosed) {
+                            try {
+                                val sock = ss.accept()
+                                Thread({
+                                    try {
+                                        sock.soTimeout = 5000
+                                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                                        val requestLine = reader.readLine() ?: ""
+                                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                                        val key = path.substringAfterLast("/").substringBefore(".").substringBefore("?")
+                                        val xml = manifests[key]
+                                        val out = sock.getOutputStream()
+                                        if (xml != null) {
+                                            val bytes = xml.toByteArray(Charsets.UTF_8)
+                                            val header = "HTTP/1.1 200 OK\r\n" +
+                                                "Content-Type: application/dash+xml; charset=utf-8\r\n" +
+                                                "Content-Length: ${bytes.size}\r\n" +
+                                                "Access-Control-Allow-Origin: *\r\n" +
+                                                "Connection: close\r\n\r\n"
+                                            out.write(header.toByteArray(Charsets.UTF_8))
+                                            out.write(bytes)
+                                        } else {
+                                            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                                        }
+                                        out.flush()
+                                    } catch (_: Throwable) {
+                                    } finally {
+                                        try { sock.close() } catch (_: Throwable) {}
+                                    }
+                                }, "yt-mpd-worker").apply { isDaemon = true; start() }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }, "yt-mpd-server").apply { isDaemon = true; start() }
+                } catch (_: Throwable) {
+                }
+                return serverPort
+            }
+        }
+
+        private fun escapeXml(s: String): String = s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
     }
 
     // ------------------------------------------------------------------ Home
@@ -334,14 +393,19 @@ class YoutubeProvider : MainAPI() {
             "Origin" to "https://www.youtube.com"
         )
 
-        val fallbackVideo = mutableListOf<Triple<Int, String, String>>()
-        var fallbackAudioUrl: String? = null
-        var fallbackAudioBitrate = -1
+        val fallbackVideo = mutableListOf<JSONObject>()
+        var bestAudioObj: JSONObject? = null
+        var bestAudioBitrate = -1
+        var videoDurationSec = 0L
 
         for ((clientCtx, ua, label) in clients) {
             if (found) break
             try {
                 val player = fetchPlayerJson(videoId, clientCtx, ua) ?: continue
+                if (videoDurationSec <= 0L) {
+                    videoDurationSec = player.optJSONObject("videoDetails")
+                        ?.optString("lengthSeconds")?.toLongOrNull() ?: 0L
+                }
 
                 if (!subtitlesLoaded) {
                     val captions = player.optJSONObject("captions")
@@ -425,24 +489,21 @@ class YoutubeProvider : MainAPI() {
                     }
                 }
 
-                // Collect adaptive formats as fallback so Dartotsu never gets empty streams
+                // Collect adaptive formats to build a local synchronized DASH MPD (video + audio!)
                 val adaptive = streaming.optJSONArray("adaptiveFormats")
                 if (adaptive != null && adaptive.length() > 0) {
                     for (i in 0 until adaptive.length()) {
                         val f = adaptive.optJSONObject(i) ?: continue
                         val mime = f.optString("mimeType")
                         val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
-                        if (mime.startsWith("audio/")) {
+                        if (mime.startsWith("audio/mp4")) {
                             val br = f.optInt("bitrate", 0)
-                            if (br > fallbackAudioBitrate) {
-                                fallbackAudioBitrate = br
-                                fallbackAudioUrl = directUrl
+                            if (br > bestAudioBitrate) {
+                                bestAudioBitrate = br
+                                bestAudioObj = f
                             }
-                        } else if (mime.startsWith("video/")) {
-                            val height = f.optInt("height", 0)
-                            val qLabel = f.optString("qualityLabel")
-                                .ifBlank { if (height > 0) "${height}p" else "Auto" }
-                            fallbackVideo.add(Triple(height, qLabel, directUrl))
+                        } else if (mime.startsWith("video/mp4")) {
+                            fallbackVideo.add(f)
                         }
                     }
                 }
@@ -450,10 +511,38 @@ class YoutubeProvider : MainAPI() {
             }
         }
 
+        // Build and serve a real DASH MPD manifest combining YouTube video + audio locally!
+        if (!found && fallbackVideo.isNotEmpty() && bestAudioObj != null) {
+            val port = ensureLocalServer()
+            val mpdXml = buildDashMpd(fallbackVideo, bestAudioObj!!, videoDurationSec)
+            if (port > 0 && mpdXml != null) {
+                manifests[videoId] = mpdXml
+                val mpdUrl = "http://127.0.0.1:$port/manifest/$videoId.mpd"
+                callback(
+                    newExtractorLink(
+                        source = name,
+                        name = "$name Auto (DASH)",
+                        url = mpdUrl,
+                        type = ExtractorLinkType.DASH
+                    ) {
+                        this.headers = playHeaders
+                        this.quality = Qualities.P1080.value
+                    }
+                )
+                found = true
+            }
+        }
+
+        // Last resort if local MPD couldn't start
         if (!found && fallbackVideo.isNotEmpty()) {
-            fallbackVideo.sortByDescending { it.first }
-            for ((height, qLabel, directUrl) in fallbackVideo) {
+            val sorted = fallbackVideo.sortedByDescending { it.optInt("height", 0) }
+            val audioUrl = bestAudioObj?.optString("url")?.takeIf { it.isNotBlank() }
+            for (f in sorted) {
+                val directUrl = f.optString("url").takeIf { it.isNotBlank() } ?: continue
                 if (!seenUrls.add(directUrl)) continue
+                val height = f.optInt("height", 0)
+                val qLabel = f.optString("qualityLabel")
+                    .ifBlank { if (height > 0) "${height}p" else "Auto" }
                 val link = newExtractorLink(
                     source = name,
                     name = "$name $qLabel",
@@ -463,8 +552,8 @@ class YoutubeProvider : MainAPI() {
                     this.headers = playHeaders
                     this.quality = qualityOf(height)
                 }
-                if (fallbackAudioUrl != null) {
-                    attachAudioTrack(link, fallbackAudioUrl!!, playHeaders)
+                if (audioUrl != null) {
+                    attachAudioTrack(link, audioUrl, playHeaders)
                 }
                 callback(link)
                 found = true
@@ -472,6 +561,68 @@ class YoutubeProvider : MainAPI() {
         }
 
         return found
+    }
+
+    private fun buildDashMpd(
+        videoFormats: List<JSONObject>,
+        audioFormat: JSONObject,
+        durationSec: Long
+    ): String? {
+        val sb = StringBuilder()
+        val durAttr = if (durationSec > 0) "mediaPresentationDuration=\"PT${durationSec}S\"" else ""
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        sb.append("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\" type=\"static\" $durAttr>\n")
+        sb.append("  <Period>\n")
+
+        // Video AdaptationSet
+        sb.append("    <AdaptationSet mimeType=\"video/mp4\" contentType=\"video\" subsegmentAlignment=\"true\">\n")
+        var addedVideo = 0
+        for (f in videoFormats.sortedByDescending { it.optInt("height", 0) }.distinctBy { it.optInt("itag", -1) }) {
+            val url = f.optString("url").takeIf { it.isNotBlank() } ?: continue
+            val initRange = f.optJSONObject("initRange") ?: continue
+            val indexRange = f.optJSONObject("indexRange") ?: continue
+            val initStart = initRange.optString("start").takeIf { it.isNotBlank() } ?: continue
+            val initEnd = initRange.optString("end").takeIf { it.isNotBlank() } ?: continue
+            val idxStart = indexRange.optString("start").takeIf { it.isNotBlank() } ?: continue
+            val idxEnd = indexRange.optString("end").takeIf { it.isNotBlank() } ?: continue
+            val mimeFull = f.optString("mimeType")
+            val codecs = Regex("""codecs="([^"]+)"""").find(mimeFull)?.groupValues?.get(1) ?: "avc1.4d401f"
+            val bandwidth = f.optInt("bitrate", 500000)
+            val width = f.optInt("width", 1280)
+            val height = f.optInt("height", 720)
+            val itag = f.optInt("itag", addedVideo)
+            sb.append("      <Representation id=\"v$itag\" codecs=\"${escapeXml(codecs)}\" bandwidth=\"$bandwidth\" width=\"$width\" height=\"$height\">\n")
+            sb.append("        <BaseURL>${escapeXml(url)}</BaseURL>\n")
+            sb.append("        <SegmentBase indexRange=\"$idxStart-$idxEnd\"><Initialization range=\"$initStart-$initEnd\"/></SegmentBase>\n")
+            sb.append("      </Representation>\n")
+            addedVideo++
+            if (addedVideo >= 5) break
+        }
+        sb.append("    </AdaptationSet>\n")
+
+        // Audio AdaptationSet
+        val aUrl = audioFormat.optString("url").takeIf { it.isNotBlank() } ?: return null
+        val aInit = audioFormat.optJSONObject("initRange") ?: return null
+        val aIdx = audioFormat.optJSONObject("indexRange") ?: return null
+        val aInitS = aInit.optString("start").takeIf { it.isNotBlank() } ?: return null
+        val aInitE = aInit.optString("end").takeIf { it.isNotBlank() } ?: return null
+        val aIdxS = aIdx.optString("start").takeIf { it.isNotBlank() } ?: return null
+        val aIdxE = aIdx.optString("end").takeIf { it.isNotBlank() } ?: return null
+        val aMimeFull = audioFormat.optString("mimeType")
+        val aCodecs = Regex("""codecs="([^"]+)"""").find(aMimeFull)?.groupValues?.get(1) ?: "mp4a.40.2"
+        val aBandwidth = audioFormat.optInt("bitrate", 128000)
+        val aItag = audioFormat.optInt("itag", 140)
+        sb.append("    <AdaptationSet mimeType=\"audio/mp4\" contentType=\"audio\">\n")
+        sb.append("      <Representation id=\"a$aItag\" codecs=\"${escapeXml(aCodecs)}\" bandwidth=\"$aBandwidth\">\n")
+        sb.append("        <BaseURL>${escapeXml(aUrl)}</BaseURL>\n")
+        sb.append("        <SegmentBase indexRange=\"$aIdxS-$aIdxE\"><Initialization range=\"$aInitS-$aInitE\"/></SegmentBase>\n")
+        sb.append("      </Representation>\n")
+        sb.append("    </AdaptationSet>\n")
+
+        sb.append("  </Period>\n")
+        sb.append("</MPD>\n")
+
+        return if (addedVideo > 0) sb.toString() else null
     }
 
     /**
