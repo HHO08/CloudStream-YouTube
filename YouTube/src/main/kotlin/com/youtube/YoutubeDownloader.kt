@@ -39,7 +39,7 @@ class YoutubeDownloader(
                     ?.value?.firstOrNull()?.toMediaTypeOrNull()
                 (data ?: ByteArray(0)).toRequestBody(mediaType)
             }
-            else -> if (!data.isNullOrEmpty()) data.toRequestBody(null) else null
+            else -> if (data != null && data.isNotEmpty()) data.toRequestBody(null) else null
         }
 
         val builder = okhttp3.Request.Builder()

@@ -1,6 +1,7 @@
 package com.youtube
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -122,7 +123,7 @@ class YoutubeProvider : MainAPI() {
         }
     }
 
-    private fun loadVideo(url: String): LoadResponse {
+    private suspend fun loadVideo(url: String): LoadResponse {
         val watchUrl = toWatchUrl(url)
         val info = StreamInfo.getInfo(service, watchUrl)
         val isLive = info.streamType == StreamType.LIVE_STREAM ||
@@ -175,7 +176,7 @@ class YoutubeProvider : MainAPI() {
         }
     }
 
-    private fun loadChannel(url: String): LoadResponse {
+    private suspend fun loadChannel(url: String): LoadResponse {
         val info = ChannelInfo.getInfo(service, url)
         val channelName = info.name?.takeIf { it.isNotBlank() } ?: "YouTube Channel"
         val avatar = try {
@@ -189,30 +190,24 @@ class YoutubeProvider : MainAPI() {
             null
         }
         val description = try {
-            info.description?.content?.toString()?.takeIf { it.isNotBlank() }
+            info.description?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
         }
 
-        var items: List<InfoItem> = try {
-            info.relatedItems ?: emptyList()
-        } catch (_: Throwable) {
-            emptyList()
-        }
+        var items: List<InfoItem> = emptyList()
 
-        if (items.isEmpty()) {
-            // Fallback: open the /videos tab explicitly
-            try {
-                val tabs = info.tabs ?: emptyList()
-                val videosTab = tabs.firstOrNull { it.url?.contains("/videos") == true }
-                    ?: tabs.firstOrNull()
-                if (videosTab != null) {
-                    val tabExtractor = service.getChannelTabExtractor(videosTab)
-                    tabExtractor.fetchPage()
-                    items = tabExtractor.initialPage.items
-                }
-            } catch (_: Throwable) {
+        // Open the /videos tab explicitly
+        try {
+            val tabs = info.tabs ?: emptyList()
+            val videosTab = tabs.firstOrNull { it.url?.contains("/videos") == true }
+                ?: tabs.firstOrNull()
+            if (videosTab != null) {
+                val tabExtractor = service.getChannelTabExtractor(videosTab)
+                tabExtractor.fetchPage()
+                items = tabExtractor.initialPage.items
             }
+        } catch (_: Throwable) {
         }
 
         val episodes = items.mapIndexedNotNull { index, item ->
@@ -227,7 +222,7 @@ class YoutubeProvider : MainAPI() {
         }
     }
 
-    private fun loadPlaylist(url: String): LoadResponse {
+    private suspend fun loadPlaylist(url: String): LoadResponse {
         val info = PlaylistInfo.getInfo(service, url)
         val playlistName = info.name?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
         val thumbnail = try {
