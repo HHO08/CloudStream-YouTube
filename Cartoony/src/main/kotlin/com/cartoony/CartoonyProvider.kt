@@ -113,14 +113,40 @@ class CartoonyProvider : MainAPI() {
         var found = false
         val doc = runCatching { app.get(data, headers = headers).document }.getOrNull() ?: return false
         val html = doc.html()
+        val seenUrls = HashSet<String>()
+        val adDomains = listOf("a-ads.com", "doubleclick.net", "googlesyndication.com", "adservice", "popads")
 
-        // Direct m3u8 / mp4 URLs with proper headers for smooth ExoPlayer buffering
+        // 1) Direct <video><source src="..."> tags
+        doc.select("video source[src], video[src]").forEach { el ->
+            val streamUrl = fixUrlNull(el.attr("src")) ?: return@forEach
+            if (!seenUrls.add(streamUrl)) return@forEach
+            val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
+            callback(
+                newExtractorLink(
+                    source = name,
+                    name = "$name ${if (isM3u8) "HLS" else "MP4"}",
+                    url = streamUrl,
+                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.headers = mapOf(
+                        "User-Agent" to headers["User-Agent"].orEmpty(),
+                        "Origin" to mainUrl,
+                        "Referer" to "$mainUrl/"
+                    )
+                    this.quality = Qualities.P1080.value
+                }
+            )
+            found = true
+        }
+
+        // 2) Direct m3u8 / mp4 URLs with proper headers for smooth ExoPlayer buffering
         Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4)[^\s"'<>\\]*""")
             .findAll(html)
             .map { it.value.replace("\\/", "/") }
             .distinct()
             .forEach { streamUrl ->
-                val isM3u8 = streamUrl.contains(".m3u8")
+                if (!seenUrls.add(streamUrl)) return@forEach
+                val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
                 callback(
                     newExtractorLink(
                         source = name,
@@ -130,6 +156,7 @@ class CartoonyProvider : MainAPI() {
                     ) {
                         this.headers = mapOf(
                             "User-Agent" to headers["User-Agent"].orEmpty(),
+                            "Origin" to mainUrl,
                             "Referer" to "$mainUrl/"
                         )
                         this.quality = Qualities.P1080.value
@@ -138,10 +165,12 @@ class CartoonyProvider : MainAPI() {
                 found = true
             }
 
-        // Iframe embeds fallback
+        // 3) Iframe embeds fallback (skip ad iframes)
         doc.select("iframe[src], iframe[data-src]").forEach { iframe ->
             val src = (iframe.attr("src").ifBlank { iframe.attr("data-src") })
                 .let { fixUrlNull(it) } ?: return@forEach
+            if (adDomains.any { src.contains(it, ignoreCase = true) }) return@forEach
+            if (!seenUrls.add(src)) return@forEach
             val got = runCatching {
                 var ok = false
                 loadExtractor(src, "$mainUrl/", subtitleCallback) { link ->

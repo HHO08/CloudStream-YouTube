@@ -113,7 +113,8 @@ class AniyanProvider : MainAPI() {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private data class MegaPlaySourcesResponse(
         val sources: List<MegaPlaySource> = emptyList(),
-        val tracks: List<MegaPlayTrack> = emptyList()
+        val tracks: List<MegaPlayTrack> = emptyList(),
+        val enc: String? = null
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
