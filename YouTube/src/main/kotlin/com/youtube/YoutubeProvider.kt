@@ -271,6 +271,17 @@ class YoutubeProvider : MainAPI() {
         val clients = listOf(
             Triple(
                 mapOf(
+                    "clientName" to "ANDROID_TESTSUITE",
+                    "clientVersion" to "1.9",
+                    "androidSdkVersion" to 30,
+                    "hl" to "en",
+                    "gl" to "US"
+                ),
+                "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
+                "Muxed"
+            ),
+            Triple(
+                mapOf(
                     "clientName" to "IOS",
                     "clientVersion" to "20.10.4",
                     "deviceMake" to "Apple",
