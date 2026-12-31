@@ -1,4 +1,4 @@
-version = 2
+version = 3
 
 cloudstream {
     description = "بحث وتشغيل يوتيوب مع HLS وجودة عالية، مع دعم الصوت المدمج والمسارات المستقلة."

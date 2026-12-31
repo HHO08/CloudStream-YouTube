@@ -199,7 +199,7 @@ class YouTubeProvider : MainAPI() {
             val res = app.get(
                 "https://www.youtube.com/",
                 headers = mapOf(
-                    "User-Agent" to webUA,
+                    "user-agent" to webUA,
                     "Accept-Language" to "ar,en;q=0.9",
                     "Referer" to "https://www.youtube.com/",
                 ),
@@ -243,7 +243,8 @@ class YouTubeProvider : MainAPI() {
         val origin = c.origin()
         val result = linkedMapOf(
             "Content-Type" to "application/json",
-            "User-Agent" to c.userAgent,
+            // Lowercase replaces NiceHttp's default user-agent (case-sensitive merge).
+            "user-agent" to c.userAgent,
             "X-YouTube-Client-Name" to c.id,
             "X-YouTube-Client-Version" to c.version,
             "X-Goog-Api-Format-Version" to "1",
@@ -258,7 +259,9 @@ class YouTubeProvider : MainAPI() {
 
     /** Headers required by googlevideo URLs issued for this client. */
     private fun linkHeaders(c: Client): Map<String, String> = linkedMapOf(
-        "User-Agent" to c.userAgent,
+        // NiceHttp merges default headers case-sensitively. Lowercase replaces
+        // CloudStream's default user-agent instead of sending two agents.
+        "user-agent" to c.userAgent,
     )
 
     private fun playerBody(videoId: String, c: Client): Map<String, Any> {
