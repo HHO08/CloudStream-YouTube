@@ -186,14 +186,13 @@ class YouTubeProvider : MainAPI() {
         }
     }
 
-    /** يجمع كل عقد videoRenderer من أي بنية JSON. */
+    /** يجمع كل عقد videoRenderer من أي بنية JSON — يتعامل مع Object و Array. */
     private fun collectVideoRenderers(node: JsonNode, out: MutableList<JsonNode>) {
         if (node.has("videoRenderer")) out.add(node.get("videoRenderer"))
-        var i = 0
-        while (i < node.size()) {
-            collectVideoRenderers(node.get(i), out)
-            i++
-        }
+        // iterate over object fields
+        node.fields().forEach { (_, child) -> collectVideoRenderers(child, out) }
+        // iterate over array elements
+        node.elements().forEach { child -> collectVideoRenderers(child, out) }
     }
 
     private fun rendererToSearch(node: JsonNode): SearchResponse? {
