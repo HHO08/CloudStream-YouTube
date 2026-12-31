@@ -7,7 +7,9 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.lagradost.nicehttp.Requests
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
@@ -33,6 +35,28 @@ class YouTubeProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.Others)
 
     private val mapper = ObjectMapper()
+
+    /*
+     * YouTube's VISIONOS endpoint can return LOGIN_REQUIRED after repeated
+     * HTTP/2 requests from NiceHttp. Keep this provider's API/manifest traffic
+     * on HTTP/1.1 without changing CloudStream's shared client.
+     */
+    private val innerTubeApp: Requests by lazy {
+        val cloudStreamApp = app
+        Requests().apply {
+            baseClient = cloudStreamApp.baseClient.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .build()
+            defaultHeaders = cloudStreamApp.defaultHeaders
+            defaultReferer = cloudStreamApp.defaultReferer
+            defaultData = cloudStreamApp.defaultData
+            defaultCookies = cloudStreamApp.defaultCookies
+            defaultCacheTime = cloudStreamApp.defaultCacheTime
+            defaultCacheTimeUnit = cloudStreamApp.defaultCacheTimeUnit
+            defaultTimeOut = cloudStreamApp.defaultTimeOut
+            responseParser = cloudStreamApp.responseParser
+        }
+    }
 
     private val webUA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
@@ -196,7 +220,7 @@ class YouTubeProvider : MainAPI() {
     private suspend fun ensureVisitorData() {
         if (visitorData != null) return
         try {
-            val res = app.get(
+            val res = innerTubeApp.get(
                 "https://www.youtube.com/",
                 headers = mapOf(
                     "user-agent" to webUA,
@@ -298,7 +322,7 @@ class YouTubeProvider : MainAPI() {
 
         for (attempt in 1..2) {
             try {
-                val res = app.post(
+                val res = innerTubeApp.post(
                     url = url,
                     headers = headers(c),
                     requestBody = jsonString.toRequestBody("application/json; charset=utf-8".toMediaType()),
@@ -488,7 +512,7 @@ class YouTubeProvider : MainAPI() {
     /** Validate an HLS-only response and read its highest advertised resolution. */
     private suspend fun fetchHls(url: String, c: Client): HlsSource? {
         return try {
-            val res = app.get(url, headers = linkHeaders(c), timeout = 12L)
+            val res = innerTubeApp.get(url, headers = linkHeaders(c), timeout = 12L)
             if (!res.isSuccessful) return null
             val body = res.text
             if (!body.contains("#EXTM3U")) return null
