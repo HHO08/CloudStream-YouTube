@@ -1,7 +1,7 @@
-version = 1
+version = 2
 
 cloudstream {
-    description = "بحث وتشغيل كل فيديوهات يوتيوب مباشرة — الفيديو مدمج مع الصوت في رابط واحد (muxed)."
+    description = "بحث وتشغيل يوتيوب مع HLS وجودة عالية، مع دعم الصوت المدمج والمسارات المستقلة."
     authors = listOf("HHO08")
     language = "ar"
     status = 1 // 0: Down, 1: Ok, 2: Slow, 3: Beta-only
