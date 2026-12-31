@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.delay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -18,8 +19,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * كل الروابط من streamingData.formats هي progressive muxed MP4
  * (video/mp4; codecs="avc1...") — تشتغل مباشرة في الـ player بسرعة.
  *
- * نستعمل هويات InnerTube متعددة بـ fallback (ANDROID_VR, ANDROID, IOS, WEB)
- * باش نجيبوا روابط muxed H264 بأفضل جودة ممكنة.
+ * مطابق لـ FlixTube: client versions حديثة، music.youtube.com لـ ANDROID_VR،
+ * retry mechanism، visitorData bootstrap — كلها عشان تجنب bot-check.
  */
 class YouTubeProvider : MainAPI() {
     override var mainUrl = "https://www.youtube.com"
@@ -32,7 +33,7 @@ class YouTubeProvider : MainAPI() {
     private val mapper = ObjectMapper()
 
     private val webUA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
     /** هويات InnerTube — نبدأ باللي يعطي أفضل روابط muxed H264. */
     private data class Client(
@@ -46,43 +47,13 @@ class YouTubeProvider : MainAPI() {
         val deviceModel: String? = null,
         val androidSdkVersion: String? = null,
         val userAgentInContext: Boolean = false,
-    )
-
-    /** visitorData لي تجي من homepage — يساعد في تجنب bot-check. */
-    private var visitorData: String? = null
-
-    /** يجيب visitorData من homepage يوتيوب. */
-    private suspend fun ensureVisitorData() {
-        if (visitorData != null) return
-        try {
-            val res = app.get(
-                "$mainUrl/",
-                headers = mapOf(
-                    "User-Agent" to webUA,
-                    "Accept-Language" to "ar,en;q=0.9",
-                    "Referer" to "$mainUrl/",
-                ),
-            )
-            if (res.isSuccessful) {
-                Regex("\"visitorData\":\"([^\"]+)\"")
-                    .find(res.text)
-                    ?.groupValues
-                    ?.get(1)
-                    ?.let { visitorData = it }
-            }
-        } catch (_: Exception) {
-            // مش ضروري — الـ API يرجع visitorData في الـ response
-        }
-    }
-
-    /** يحفظ visitorData لي تجي في الـ response. */
-    private fun rememberVisitor(root: JsonNode?) {
-        val v = runCatching { root?.path("responseContext")?.path("visitorData")?.asText() }.getOrNull()
-            ?: return
-        visitorData = v
+        val musicHost: Boolean = false,
+    ) {
+        fun origin(): String = if (musicHost) "https://music.youtube.com" else "https://www.youtube.com"
     }
 
     // ANDROID_VR و ANDROID يعطيو أفضل روابط progressive muxed H264
+    // ANDROID_VR يستعمل music.youtube.com (app host) — أقل bot-blocking
     private val clients = listOf(
         Client(
             name = "ANDROID_VR",
@@ -95,6 +66,7 @@ class YouTubeProvider : MainAPI() {
             deviceModel = "Quest 3",
             androidSdkVersion = "32",
             userAgentInContext = true,
+            musicHost = true,
         ),
         Client(
             name = "ANDROID",
@@ -119,11 +91,46 @@ class YouTubeProvider : MainAPI() {
         ),
         Client(
             name = "WEB",
-            version = "2.20240101.00.00",
+            version = "2.20260708.05.00",
             id = "1",
             userAgent = webUA,
         ),
     )
+
+    /** visitorData لي تجي من homepage — يساعد في تجنب bot-check. */
+    private var visitorData: String? = null
+
+    /** يجيب visitorData من homepage يوتيوب (بـ timeout). */
+    private suspend fun ensureVisitorData() {
+        if (visitorData != null) return
+        try {
+            val res = app.get(
+                "https://www.youtube.com/",
+                headers = mapOf(
+                    "User-Agent" to webUA,
+                    "Accept-Language" to "ar,en;q=0.9",
+                    "Referer" to "https://www.youtube.com/",
+                ),
+                timeout = 15L,
+            )
+            if (res.isSuccessful) {
+                Regex("\"visitorData\":\"([^\"]+)\"")
+                    .find(res.text)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.let { visitorData = it }
+            }
+        } catch (_: Exception) {
+            // مش ضروري — الـ API يرجع visitorData في الـ response
+        }
+    }
+
+    /** يحفظ visitorData لي تجي في الـ response. */
+    private fun rememberVisitor(root: JsonNode?) {
+        val v = runCatching { root?.path("responseContext")?.path("visitorData")?.asText() }.getOrNull()
+            ?: return
+        visitorData = v
+    }
 
     private fun clientContext(c: Client): Map<String, Any> {
         val client = linkedMapOf<String, Any>(
@@ -148,8 +155,8 @@ class YouTubeProvider : MainAPI() {
         "X-YouTube-Client-Name" to c.id,
         "X-YouTube-Client-Version" to c.version,
         "X-Goog-Api-Format-Version" to "1",
-        "Origin" to mainUrl,
-        "Referer" to "$mainUrl/",
+        "Origin" to c.origin(),
+        "Referer" to "${c.origin()}/",
         "Accept-Language" to "ar,en;q=0.9",
     )
 
@@ -158,24 +165,35 @@ class YouTubeProvider : MainAPI() {
         "User-Agent" to c.userAgent,
     )
 
+    /** POST على InnerTube endpoint — بـ retry و timeout مثل FlixTube. */
     private suspend fun postInnerTube(endpoint: String, c: Client, extra: Map<String, Any>): JsonNode? {
         val body = linkedMapOf<String, Any>("context" to clientContext(c))
         body.putAll(extra)
-        // Serialize الـ body لـ JSON string بنفسنا — NiceHttp مع json=Map يعطي
-        // Java-style {key=value} مش JSON صالح، YouTube يرد بخطأ وما نحصل حتى نتيجة
         val jsonString = runCatching { mapper.writeValueAsString(body) }.getOrNull() ?: return null
-        return runCatching {
-            val res = app.post(
-                url = "$mainUrl/youtubei/v1/$endpoint?prettyPrint=false",
-                headers = headers(c),
-                requestBody = jsonString.toRequestBody("application/json; charset=utf-8".toMediaType()),
-            )
-            if (res.isSuccessful) {
+        val url = "${c.origin()}/youtubei/v1/$endpoint?prettyPrint=false"
+
+        for (attempt in 1..2) {
+            try {
+                val res = app.post(
+                    url = url,
+                    headers = headers(c),
+                    requestBody = jsonString.toRequestBody("application/json; charset=utf-8".toMediaType()),
+                    timeout = 20L,
+                )
+                if (!res.isSuccessful) {
+                    if (attempt == 2) return null
+                    delay(400L)
+                    continue
+                }
                 val root = mapper.readTree(res.text)
                 rememberVisitor(root)
-                root
-            } else null
-        }.getOrNull()
+                return root
+            } catch (e: Exception) {
+                if (attempt == 2) return null
+                delay(400L)
+            }
+        }
+        return null
     }
 
     // ===================== helpers =====================
@@ -233,9 +251,7 @@ class YouTubeProvider : MainAPI() {
     /** يجمع كل عقد videoRenderer من أي بنية JSON — يتعامل مع Object و Array. */
     private fun collectVideoRenderers(node: JsonNode, out: MutableList<JsonNode>) {
         if (node.has("videoRenderer")) out.add(node.get("videoRenderer"))
-        // iterate over object fields
         node.fields().forEach { (_, child) -> collectVideoRenderers(child, out) }
-        // iterate over array elements
         node.elements().forEach { child -> collectVideoRenderers(child, out) }
     }
 
@@ -268,12 +284,13 @@ class YouTubeProvider : MainAPI() {
     private suspend fun playerFor(videoId: String, clientsToTry: List<Client> = clients): PlayerData? {
         ensureVisitorData()
         for (c in clientsToTry) {
-            val json = postInnerTube("player", c, linkedMapOf(
+            val body = linkedMapOf(
                 "videoId" to videoId,
                 "contentCheckOk" to true,
                 "racyCheckOk" to true,
                 "videoCheckOk" to true,
-            )) ?: continue
+            )
+            val json = postInnerTube("player", c, body) ?: continue
 
             val status = json.path("playabilityStatus").path("status").asText()
             if (status != "OK") continue
@@ -295,7 +312,6 @@ class YouTubeProvider : MainAPI() {
                 muxed.add(url to qualityOf(f))
             }
             if (muxed.isEmpty()) continue  // ما فيه حتى رابط H264 muxed، نجرب الهوية الجاية
-            // نرتبو من الأعلى جودة للأسفل — الأول يخدم بسرعة
             muxed.sortByDescending { it.second }
             return PlayerData(title, plot, poster, duration, muxed, c)
         }
