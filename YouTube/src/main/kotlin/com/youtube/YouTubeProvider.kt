@@ -7,6 +7,8 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * MuxTube YouTube provider for CloudStream.
@@ -45,6 +47,40 @@ class YouTubeProvider : MainAPI() {
         val androidSdkVersion: String? = null,
         val userAgentInContext: Boolean = false,
     )
+
+    /** visitorData لي تجي من homepage — يساعد في تجنب bot-check. */
+    private var visitorData: String? = null
+
+    /** يجيب visitorData من homepage يوتيوب. */
+    private suspend fun ensureVisitorData() {
+        if (visitorData != null) return
+        try {
+            val res = app.get(
+                "$mainUrl/",
+                headers = mapOf(
+                    "User-Agent" to webUA,
+                    "Accept-Language" to "ar,en;q=0.9",
+                    "Referer" to "$mainUrl/",
+                ),
+            )
+            if (res.isSuccessful) {
+                Regex("\"visitorData\":\"([^\"]+)\"")
+                    .find(res.text)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.let { visitorData = it }
+            }
+        } catch (_: Exception) {
+            // مش ضروري — الـ API يرجع visitorData في الـ response
+        }
+    }
+
+    /** يحفظ visitorData لي تجي في الـ response. */
+    private fun rememberVisitor(root: JsonNode?) {
+        val v = runCatching { root?.path("responseContext")?.path("visitorData")?.asText() }.getOrNull()
+            ?: return
+        visitorData = v
+    }
 
     // ANDROID_VR و ANDROID يعطيو أفضل روابط progressive muxed H264
     private val clients = listOf(
@@ -96,6 +132,7 @@ class YouTubeProvider : MainAPI() {
             "gl" to "US",
             "hl" to "ar",
         )
+        visitorData?.let { client["visitorData"] = it }
         if (c.userAgentInContext) client["userAgent"] = c.userAgent
         c.osName?.let { client["osName"] = it }
         c.osVersion?.let { client["osVersion"] = it }
@@ -124,13 +161,20 @@ class YouTubeProvider : MainAPI() {
     private suspend fun postInnerTube(endpoint: String, c: Client, extra: Map<String, Any>): JsonNode? {
         val body = linkedMapOf<String, Any>("context" to clientContext(c))
         body.putAll(extra)
+        // Serialize الـ body لـ JSON string بنفسنا — NiceHttp مع json=Map يعطي
+        // Java-style {key=value} مش JSON صالح، YouTube يرد بخطأ وما نحصل حتى نتيجة
+        val jsonString = runCatching { mapper.writeValueAsString(body) }.getOrNull() ?: return null
         return runCatching {
             val res = app.post(
                 url = "$mainUrl/youtubei/v1/$endpoint?prettyPrint=false",
                 headers = headers(c),
-                json = body,
+                requestBody = jsonString.toRequestBody("application/json; charset=utf-8".toMediaType()),
             )
-            if (res.isSuccessful) mapper.readTree(res.text) else null
+            if (res.isSuccessful) {
+                val root = mapper.readTree(res.text)
+                rememberVisitor(root)
+                root
+            } else null
         }.getOrNull()
     }
 
@@ -222,11 +266,13 @@ class YouTubeProvider : MainAPI() {
      * يقبل ONLY الـ formats اللي mimeType فيها avc1 (H264).
      */
     private suspend fun playerFor(videoId: String, clientsToTry: List<Client> = clients): PlayerData? {
+        ensureVisitorData()
         for (c in clientsToTry) {
             val json = postInnerTube("player", c, linkedMapOf(
                 "videoId" to videoId,
                 "contentCheckOk" to true,
                 "racyCheckOk" to true,
+                "videoCheckOk" to true,
             )) ?: continue
 
             val status = json.path("playabilityStatus").path("status").asText()
@@ -260,6 +306,7 @@ class YouTubeProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         if (query.isBlank()) return emptyList()
+        ensureVisitorData()
         val json = postInnerTube("search", clients[3], linkedMapOf(
             "query" to query,
             "params" to "EgIQAQ==",
