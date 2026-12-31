@@ -7,7 +7,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.delay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -182,7 +181,6 @@ class YouTubeProvider : MainAPI() {
                 )
                 if (!res.isSuccessful) {
                     if (attempt == 2) return null
-                    delay(400L)
                     continue
                 }
                 val root = mapper.readTree(res.text)
@@ -190,7 +188,6 @@ class YouTubeProvider : MainAPI() {
                 return root
             } catch (e: Exception) {
                 if (attempt == 2) return null
-                delay(400L)
             }
         }
         return null
