@@ -1,0 +1,113 @@
+[
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=anime3rb.com&sz=128",
+        "fileHash": "sha256-90023c814adaef8256841f8c91fd6a3a522e13d4397ae32bc26f2ee529994207",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/HHO08/CloudStream-YouTube",
+        "fileSize": 16389,
+        "status": 1,
+        "language": "ar",
+        "authors": [
+            "HHO08"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 1,
+        "internalName": "Anime3rb",
+        "description": "Watch Arabic-subbed anime in HD from anime3rb.com.",
+        "url": "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/Anime3rb.cs3",
+        "name": "Anime3rb"
+    },
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=aniyan.to&sz=128",
+        "fileHash": "sha256-15c329ea477febd95b72e441031c84d6d35ac0c88668f524c1f733cfb5c158ae",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/HHO08/CloudStream-YouTube",
+        "fileSize": 30694,
+        "status": 1,
+        "language": "en",
+        "authors": [
+            "HHO08"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 4,
+        "internalName": "Aniyan",
+        "description": "Watch anime in HD from aniyan.to with Sub & Dub support.",
+        "url": "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/Aniyan.cs3",
+        "name": "Aniyan"
+    },
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=cartoony.net&sz=128",
+        "fileHash": "sha256-890172958e73ed25b30f36f8ee7edca3240f1342b92d6209e4e6e588a391fa6e",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/HHO08/CloudStream-YouTube",
+        "fileSize": 17522,
+        "status": 1,
+        "language": "ar",
+        "authors": [
+            "HHO08"
+        ],
+        "tvTypes": [
+            "Cartoon",
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 1,
+        "internalName": "Cartoony",
+        "description": "Watch Arabic-dubbed cartoons and anime movies in HD from cartoony.net.",
+        "url": "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/Cartoony.cs3",
+        "name": "Cartoony"
+    },
+    {
+        "iconUrl": "https://witanime.site/apple-touch-icon.png",
+        "fileHash": "sha256-704d62fc1b8ae03e6c704fe08e6e2b7fe3092ff650b1bd2460787b3f76b113a6",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/HHO08/CloudStream-YouTube",
+        "fileSize": 19412,
+        "status": 1,
+        "language": "ar",
+        "authors": [
+            "HHO08"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 1,
+        "internalName": "WitAnime",
+        "description": "Watch Arabic-subbed anime in HD from witanime.site.",
+        "url": "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/WitAnime.cs3",
+        "name": "WitAnime"
+    },
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=youtube.com&sz=128",
+        "fileHash": "sha256-91aeafa27358a4f50dd8359818bf06ac37936a32ab88ddff1370ac00fc0ff06b",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/HHO08/CloudStream-YouTube",
+        "fileSize": 85016,
+        "status": 1,
+        "language": "ar",
+        "authors": [
+            "HHO08"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries",
+            "Anime",
+            "Others"
+        ],
+        "version": 6,
+        "internalName": "YouTube",
+        "description": "\u0628\u062d\u062b \u0648\u062a\u0634\u063a\u064a\u0644 \u064a\u0648\u062a\u064a\u0648\u0628 \u0645\u0639 HLS \u062a\u0644\u0642\u0627\u0626\u064a \u0648\u062c\u0648\u062f\u0629 \u0639\u0627\u0644\u064a\u0629\u060c \u0645\u0639 \u0645\u0633\u0627\u0631 HLS \u0645\u062f\u0645\u062c \u0627\u0644\u0635\u0648\u062a \u0648\u0627\u0644\u0641\u064a\u062f\u064a\u0648 \u0648\u062e\u064a\u0627\u0631\u0627\u062a \u062c\u0648\u062f\u0629 \u062f\u0627\u062e\u0644 Dartotsu.",
+        "url": "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/YouTube.cs3",
+        "name": "YouTube"
+    }
+]

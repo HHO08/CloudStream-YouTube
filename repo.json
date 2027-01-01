@@ -1,0 +1,10 @@
+{
+  "name": "HHO08 Anime Repo",
+  "iconUrl": "https://www.google.com/s2/favicons?domain=youtube.com&sz=128",
+  "description": "CloudStream extensions repository featuring Aniyan (EN), Anime3rb (AR), WitAnime (AR), Cartoony (AR), and YouTube (muxed audio+video)."
+  ,
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/HHO08/CloudStream-YouTube/builds/plugins.json"
+  ]
+}
