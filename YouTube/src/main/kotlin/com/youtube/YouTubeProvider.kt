@@ -792,33 +792,16 @@ class YouTubeProvider : MainAPI() {
                     callback(
                         newExtractorLink(
                             source = name,
-                            name = "$name Muxed HLS Auto",
+                            name = "$name HLS Auto",
                             url = muxedHandle.masterUrl,
                             type = ExtractorLinkType.M3U8,
                         ) {
                             this.headers = headers
-                            this.quality = muxedHandle.topQuality
-                        }
-                    )
-                    sent = true
-                }
-
-                // Keep explicit quality choices as well as the master. Each media playlist contains
-                // both tracks, so choosing one does not reintroduce a separate audio input.
-                val emittedQualities = HashSet<Int>()
-                for (itag in muxedHandle.qualityItags) {
-                    val format = player.adaptiveVideo.firstOrNull { it.itag == itag } ?: continue
-                    if (!emittedQualities.add(format.quality)) continue
-                    if (!seen.add("muxed-hls|$itag")) continue
-                    callback(
-                        newExtractorLink(
-                            source = name,
-                            name = "$name ${qualityName(format.quality)} Muxed HLS",
-                            url = muxedHandle.qualityUrl(itag),
-                            type = ExtractorLinkType.M3U8,
-                        ) {
-                            this.headers = headers
-                            this.quality = format.quality
+                            // Zero is CloudStream's Auto quality. The master playlist contains every
+                            // muxed variant; Dartotsu/mpv exposes those variants in its quality menu.
+                            // Do not emit one CloudStream link per quality: that creates a separate
+                            // stream picker and can hide the master playlist's Auto choices.
+                            this.quality = 0
                         }
                     )
                     sent = true
@@ -858,7 +841,9 @@ class YouTubeProvider : MainAPI() {
                                 type = ExtractorLinkType.M3U8,
                             ) {
                                 this.headers = headers
-                                this.quality = hls.quality
+                                // Keep the casting HLS entry labelled Auto as well. Its manifest
+                                // remains the player's own adaptive playlist.
+                                this.quality = 0
                             }
                         )
                         sent = true

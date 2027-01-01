@@ -1,7 +1,7 @@
-version = 5
+version = 6
 
 cloudstream {
-    description = "بحث وتشغيل يوتيوب مع HLS وجودة عالية، مع مسار HLS مدمج الصوت والفيديو لدعم Dartotsu."
+    description = "بحث وتشغيل يوتيوب مع HLS تلقائي وجودة عالية، مع مسار HLS مدمج الصوت والفيديو وخيارات جودة داخل Dartotsu."
     authors = listOf("HHO08")
     language = "ar"
     status = 1 // 0: Down, 1: Ok, 2: Slow, 3: Beta-only
