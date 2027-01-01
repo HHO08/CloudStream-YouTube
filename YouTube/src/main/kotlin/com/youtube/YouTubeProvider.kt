@@ -165,13 +165,24 @@ class YouTubeProvider : MainAPI() {
     @Volatile
     private var visitorData: String? = null
 
-    private data class MediaFormat(
+    internal data class MediaFormat(
         val url: String,
         val quality: Int,
         val bitrate: Int,
         val mimeType: String,
         val itag: Int,
         val sampleRate: Int,
+        val initRange: String? = null,
+        val indexRange: String? = null,
+        val contentLength: Long = 0,
+        val width: Int = 0,
+        val height: Int = 0,
+        val fps: Double = 0.0,
+        val codecs: String? = null,
+        val audioDefault: Boolean = false,
+        val audioOriginal: Boolean = false,
+        val audioDubbed: Boolean = false,
+        val isDrc: Boolean = false,
     )
 
     private data class HlsSource(
@@ -189,6 +200,7 @@ class YouTubeProvider : MainAPI() {
         val adaptiveVideo: List<MediaFormat>,
         val audio: List<MediaFormat>,
         val client: Client,
+        val isLive: Boolean = false,
     )
 
     private data class CachedPlayer(
@@ -355,6 +367,31 @@ class YouTubeProvider : MainAPI() {
         return node.path(field).asText().toIntOrNull() ?: 0
     }
 
+    private fun longField(node: JsonNode, field: String): Long {
+        val number = node.path(field).asLong(0)
+        if (number > 0) return number
+        return node.path(field).asText().toLongOrNull() ?: 0
+    }
+
+    private fun doubleField(node: JsonNode, field: String): Double =
+        node.path(field).asDouble(0.0)
+
+    private fun boolField(node: JsonNode, field: String): Boolean =
+        node.path(field).asBoolean(false)
+
+    /** YouTube has used both "0-699" and {"start":"0","end":"699"} range shapes. */
+    private fun rangeField(node: JsonNode, field: String): String? {
+        val value = node.path(field)
+        if (value.isTextual) return value.asText().trim().takeIf { it.isNotEmpty() }
+        val start = value.path("start")
+        val end = value.path("end")
+        if (start.isMissingNode || end.isMissingNode || start.isNull || end.isNull) return null
+        val first = if (start.isNumber) start.asLong().toString() else start.asText().trim()
+        val last = if (end.isNumber) end.asLong().toString() else end.asText().trim()
+        if (first.isEmpty() || last.isEmpty()) return null
+        return "$first-$last"
+    }
+
     private fun watchUrl(id: String) = "$mainUrl/watch?v=$id"
 
     private fun videoIdOf(url: String): String? {
@@ -461,6 +498,17 @@ class YouTubeProvider : MainAPI() {
                 val format = group.get(index)
                 val url = text(format, "url")?.takeIf { it.isNotBlank() } ?: continue
                 val mimeType = text(format, "mimeType")?.lowercase() ?: continue
+                val codecs = (text(format, "codecs")
+                    ?: mimeType.substringAfter("codecs=", ""))
+                    .substringBefore(';')
+                    .trim()
+                    .trim('"', ' ')
+                    .ifEmpty { null }
+                val audioTrack = format.path("audioTrack")
+                val audioLabel = text(audioTrack, "displayName") ?: ""
+                val audioDefault = boolField(audioTrack, "audioIsDefault")
+                val audioOriginal = boolField(audioTrack, "audioIsOriginal") ||
+                    audioDefault || audioLabel.contains("original", ignoreCase = true)
                 val item = MediaFormat(
                     url = url,
                     quality = qualityOf(format),
@@ -468,6 +516,17 @@ class YouTubeProvider : MainAPI() {
                     mimeType = mimeType,
                     itag = format.path("itag").asInt(0),
                     sampleRate = intField(format, "audioSampleRate"),
+                    initRange = rangeField(format, "initRange"),
+                    indexRange = rangeField(format, "indexRange"),
+                    contentLength = longField(format, "contentLength"),
+                    width = intField(format, "width"),
+                    height = intField(format, "height"),
+                    fps = doubleField(format, "fps"),
+                    codecs = codecs,
+                    audioDefault = audioDefault,
+                    audioOriginal = audioOriginal,
+                    audioDubbed = boolField(audioTrack, "audioIsDubbed"),
+                    isDrc = boolField(format, "isDrc") || boolField(audioTrack, "audioIsDrc"),
                 )
                 when {
                     adaptive && mimeType.startsWith("audio/") -> audio.add(item)
@@ -496,6 +555,10 @@ class YouTubeProvider : MainAPI() {
         // Keep one AAC and, when available, one Opus track. Both are direct
         // progressive audio files, so CloudStream can attach them to video links.
         val audioComparator = compareByDescending<MediaFormat> { audioRank(it.mimeType) }
+            .thenByDescending { it.audioDefault }
+            .thenByDescending { it.audioOriginal }
+            .thenByDescending { !it.audioDubbed }
+            .thenByDescending { !it.isDrc }
             .thenByDescending { it.bitrate }
             .thenByDescending { it.sampleRate }
         val cleanAudio = mutableListOf<MediaFormat>()
@@ -563,6 +626,7 @@ class YouTubeProvider : MainAPI() {
             null
         } ?: posterOf(videoId)
         val duration = text(details, "lengthSeconds")?.toIntOrNull() ?: 0
+        val isLive = boolField(details, "isLiveContent") || boolField(details, "isLive")
 
         return PlayerData(
             title = title,
@@ -574,6 +638,7 @@ class YouTubeProvider : MainAPI() {
             adaptiveVideo = formats.video,
             audio = formats.audio,
             client = c,
+            isLive = isLive,
         )
     }
 
@@ -703,46 +768,124 @@ class YouTubeProvider : MainAPI() {
             val seen = HashSet<String>()
             var sent = false
 
-            // HLS is self contained and is a good first choice when available.
-            player.hls?.let { hls ->
-                if (seen.add("hls|${hls.url}")) {
+            // A local origin can put the selected AAC track and the selected video track into one
+            // fragmented-MP4 HLS presentation. Dartotsu opens this one URL; no audioTracks entry
+            // is needed (or wanted) for these links.
+            val muxedHandle = if (!isCasting && !player.isLive && player.duration > 0 &&
+                player.adaptiveVideo.isNotEmpty() && player.audio.isNotEmpty()
+            ) {
+                runCatching {
+                    MuxedHlsProxy.register(
+                        video = player.adaptiveVideo,
+                        audio = player.audio,
+                        headers = headers,
+                        durationSeconds = player.duration,
+                        isLive = player.isLive,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            if (muxedHandle != null) {
+                if (seen.add("muxed-hls|master")) {
                     callback(
                         newExtractorLink(
                             source = name,
-                            name = "$name HLS Auto",
-                            url = hls.url,
+                            name = "$name Muxed HLS Auto",
+                            url = muxedHandle.masterUrl,
                             type = ExtractorLinkType.M3U8,
                         ) {
                             this.headers = headers
-                            this.quality = hls.quality
+                            this.quality = muxedHandle.topQuality
                         }
                     )
                     sent = true
                 }
-            }
 
-            // Adaptive video + separate audio, using CloudStream's audioTracks.
-            if (player.adaptiveVideo.isNotEmpty() && player.audio.isNotEmpty()) {
-                val audioTracks = makeAudioTracks(player.audio, headers)
-                for (format in player.adaptiveVideo) {
-                    if (!seen.add("adaptive|${format.url}")) continue
+                // Keep explicit quality choices as well as the master. Each media playlist contains
+                // both tracks, so choosing one does not reintroduce a separate audio input.
+                val emittedQualities = HashSet<Int>()
+                for (itag in muxedHandle.qualityItags) {
+                    val format = player.adaptiveVideo.firstOrNull { it.itag == itag } ?: continue
+                    if (!emittedQualities.add(format.quality)) continue
+                    if (!seen.add("muxed-hls|$itag")) continue
                     callback(
                         newExtractorLink(
                             source = name,
-                            name = "$name ${qualityName(format.quality)} ${videoCodecName(format.mimeType)}",
+                            name = "$name ${qualityName(format.quality)} Muxed HLS",
+                            url = muxedHandle.qualityUrl(itag),
+                            type = ExtractorLinkType.M3U8,
+                        ) {
+                            this.headers = headers
+                            this.quality = format.quality
+                        }
+                    )
+                    sent = true
+                }
+
+                // Progressive MP4s are already single-file fallbacks, usually at lower quality.
+                for (format in player.muxed) {
+                    if (!seen.add("muxed|${format.url}")) continue
+                    callback(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name ${qualityName(format.quality)} MP4",
                             url = format.url,
                             type = ExtractorLinkType.VIDEO,
                         ) {
                             this.headers = headers
                             this.quality = format.quality
-                            this.audioTracks = audioTracks
                         }
                     )
                     sent = true
                 }
+                return sent
             }
 
-            // Progressive files already contain both audio and video.
+            // Casting is outside the Dartotsu single-file contract: a loopback origin is not
+            // reachable from the cast receiver. Keep the old casting fallback there. For a normal
+            // Dartotsu request, never offer a demuxed HLS rendition or a separate audioTracks
+            // attachment when muxing failed; only an already combined progressive MP4 is valid.
+            if (isCasting) {
+                player.hls?.let { hls ->
+                    if (seen.add("hls|${hls.url}")) {
+                        callback(
+                            newExtractorLink(
+                                source = name,
+                                name = "$name HLS Auto",
+                                url = hls.url,
+                                type = ExtractorLinkType.M3U8,
+                            ) {
+                                this.headers = headers
+                                this.quality = hls.quality
+                            }
+                        )
+                        sent = true
+                    }
+                }
+
+                if (player.adaptiveVideo.isNotEmpty() && player.audio.isNotEmpty()) {
+                    val audioTracks = makeAudioTracks(player.audio, headers)
+                    for (format in player.adaptiveVideo) {
+                        if (!seen.add("adaptive|${format.url}")) continue
+                        callback(
+                            newExtractorLink(
+                                source = name,
+                                name = "$name ${qualityName(format.quality)} ${videoCodecName(format.mimeType)}",
+                                url = format.url,
+                                type = ExtractorLinkType.VIDEO,
+                            ) {
+                                this.headers = headers
+                                this.quality = format.quality
+                                this.audioTracks = audioTracks
+                            }
+                        )
+                        sent = true
+                    }
+                }
+            }
+
             for (format in player.muxed) {
                 if (!seen.add("muxed|${format.url}")) continue
                 callback(
